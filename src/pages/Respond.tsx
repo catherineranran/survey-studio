@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { HeadsetRunContext, type HeadsetRun } from '../components/HeadsetHandoff';
 import { QuestionView } from '../components/QuestionView';
 import { RichText } from '../components/RichText';
 import { Button, Icon, Spinner } from '../components/ui';
@@ -278,7 +279,9 @@ export function Respond({ surveyId, previewSurvey, previewOptions }: RespondProp
     if (!rt || phase.kind !== 'page' || prefetched.current) return;
     prefetched.current = true;
     for (const id of rt.plan.blockOrder)
-      for (const q of rt.survey.blocks.find((b) => b.id === id)?.questions ?? []) if (q.type === 'video' && q.video?.src) prefetchVideo(q.video.src);
+      for (const q of rt.survey.blocks.find((b) => b.id === id)?.questions ?? [])
+        // Headset videos load in the headset, not here.
+        if (q.type === 'video' && q.video?.src && q.video.delivery !== 'headset') prefetchVideo(q.video.src);
   }, [rt, phase.kind]);
 
   /* ---------------------------------------------------- save progress */
@@ -454,6 +457,9 @@ export function Respond({ surveyId, previewSurvey, previewOptions }: RespondProp
   /* ---------------------------------------------------------- render */
   // Accent, text size and text colour from the survey's settings.
   const style = respondentStyle(rt?.survey.settings ?? previewSurvey?.settings) as CSSProperties | undefined;
+  // Headset videos pair one run with the respondent's headset.
+  const runStart = rt?.startedAt ?? '';
+  const headsetRun = useMemo<HeadsetRun | null>(() => (runStart ? { surveyId, preview, run: runStart } : null), [surveyId, preview, runStart]);
 
   if (phase.kind === 'loading') {
     return (
@@ -519,7 +525,7 @@ export function Respond({ surveyId, previewSurvey, previewOptions }: RespondProp
   }
   let localNumber = 0;
 
-  return (
+  const view = (
     <div className="respond" style={style} lang={lang}>
       <header className="respond-head">
         <p className="respond-title">{rt.survey.title}</p>
@@ -644,6 +650,7 @@ export function Respond({ surveyId, previewSurvey, previewOptions }: RespondProp
       </main>
     </div>
   );
+  return <HeadsetRunContext.Provider value={headsetRun}>{view}</HeadsetRunContext.Provider>;
 }
 
 function Progress({ done, total, lang }: { done: number; total: number; lang: Lang }) {

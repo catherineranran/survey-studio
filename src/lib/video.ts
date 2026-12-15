@@ -26,6 +26,14 @@ export interface VideoManifest {
   title?: string;
   /** Uploaded from the builder: when (ISO time). */
   uploaded?: string;
+  /**
+   * A depth layer below the picture, for VR headsets: the bottom `rows` rows of the
+   * `width` × `height` frame hold the distance of each point of the picture above them as
+   * grey (squeezed to `rows` high; white = near). With n = grey / 255, the distance in
+   * metres is z = 1 / (1/far + n (1/near − 1/far)). Players on a screen show only the
+   * picture.
+   */
+  depth?: { rows: number; near: number; far: number };
   /** Encrypted folders: KEY_CHECK sealed with the key, so a link's key can be checked cheaply. */
   check?: string;
 }

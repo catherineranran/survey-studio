@@ -507,6 +507,212 @@ grant execute on function public.completion_link(uuid) to anon, authenticated;
 grant execute on function public.get_shared_survey(text) to anon, authenticated;
 grant execute on function public.save_shared_survey(text, jsonb, timestamptz) to anon, authenticated;
 
+-- Headset videos ------------------------------------------------------------------
+-- A video question can be watched on the respondent's own VR headset (video setting
+-- delivery = 'headset'). The survey page opens a pairing for the respondent's run
+-- (headset_open: a short code, and a secret only that page knows) and puts each headset
+-- video on it in turn (headset_assign). The respondent types the code into the headset
+-- page (…/survey-studio/?vr), which asks what to play (headset_join) and reports how it
+-- goes (headset_report); the survey page follows along with headset_status and lets the
+-- respondent continue at the end. Respondents never touch the table, only these
+-- functions; pairings are deleted a day after they were opened.
+
+create table if not exists public.headset_sessions (
+  code        text primary key check (code ~ '^[A-Z0-9]{5}$'),
+  secret      uuid not null default gen_random_uuid(),
+  survey_id   uuid not null references public.surveys (id) on delete cascade,
+  is_preview  boolean not null default false,
+  seq         integer not null default 0,
+  question_id text,
+  video       jsonb,
+  state       text not null default 'waiting'
+              check (state in ('waiting', 'loading', 'ready', 'playing', 'paused', 'ended', 'failed')),
+  report      jsonb not null default '{}'::jsonb,
+  device      jsonb,
+  joined_at   timestamptz,
+  seen_at     timestamptz,
+  created_at  timestamptz not null default now()
+);
+
+alter table public.headset_sessions enable row level security;
+revoke all on public.headset_sessions from anon, authenticated;
+
+-- Opens a pairing: for a published, open survey, or (p_preview) for the owner's own
+-- survey from the builder's preview.
+create or replace function public.headset_open(p_survey uuid, p_preview boolean default false)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  s        public.surveys%rowtype;
+  alphabet constant text := 'ACDEFGHJKMNPQRTUVWXY34679';  -- no look-alikes (0/O, 1/I/L, 2/Z, 5/S, 8/B)
+  b        bytea;
+  c        text;
+  sec      uuid;
+begin
+  select * into s from public.surveys where id = p_survey;
+  if not found or s.deleted_at is not null then
+    raise exception 'not_found';
+  end if;
+  if p_preview then
+    if auth.uid() is null or s.owner_id <> auth.uid() then
+      raise exception 'permission denied: only the survey''s owner can preview headset videos';
+    end if;
+  else
+    if s.published is null then
+      raise exception 'not_found';
+    end if;
+    if s.status <> 'open' then
+      raise exception 'closed';
+    end if;
+  end if;
+  delete from public.headset_sessions where created_at < now() - interval '1 day';
+  loop
+    b := uuid_send(gen_random_uuid());
+    c := '';
+    for i in 0..4 loop
+      c := c || substr(alphabet, 1 + get_byte(b, i) % length(alphabet), 1);
+    end loop;
+    begin
+      insert into public.headset_sessions (code, survey_id, is_preview)
+      values (c, p_survey, p_preview)
+      returning secret into sec;
+      exit;
+    exception when unique_violation then
+      -- taken: draw another
+    end;
+  end loop;
+  return jsonb_build_object('code', c, 'secret', sec);
+end;
+$$;
+
+-- Puts a headset video question on the pairing; returns its number. Respondents' videos come
+-- from the published survey; previews send theirs (p_video).
+create or replace function public.headset_assign(p_code text, p_secret uuid, p_question text, p_video jsonb default null)
+returns integer
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  h public.headset_sessions%rowtype;
+  v jsonb;
+begin
+  select * into h from public.headset_sessions
+   where code = upper(p_code) and secret = p_secret and created_at > now() - interval '1 day'
+   for update;
+  if not found then
+    raise exception 'not_found';
+  end if;
+  if h.question_id = p_question and h.state <> 'failed' then
+    return h.seq;
+  end if;
+  if h.is_preview then
+    v := p_video;
+  else
+    select q.value -> 'video' into v
+      from public.surveys s,
+           jsonb_array_elements(s.published -> 'blocks') bl(value),
+           jsonb_array_elements(bl.value -> 'questions') q(value)
+     where s.id = h.survey_id and s.deleted_at is null
+       and q.value ->> 'id' = p_question and q.value ->> 'type' = 'video'
+       and q.value -> 'video' ->> 'delivery' = 'headset'
+     limit 1;
+  end if;
+  if v is null or jsonb_typeof(v) <> 'object' or octet_length(v::text) > 8000 then
+    raise exception 'not_found';
+  end if;
+  update public.headset_sessions
+     set seq = seq + 1, question_id = p_question, video = v, state = 'waiting', report = '{}'::jsonb
+   where code = h.code
+  returning seq into h.seq;
+  return h.seq;
+end;
+$$;
+
+-- The survey page: how the current video is going.
+create or replace function public.headset_status(p_code text, p_secret uuid)
+returns jsonb
+language sql stable security definer
+set search_path = public
+as $$
+  select jsonb_build_object(
+    'seq', h.seq,
+    'question', h.question_id,
+    'state', h.state,
+    'report', h.report,
+    'joined', h.joined_at is not null,
+    'device', h.device,
+    'seen', case when h.seen_at is null then null else floor(extract(epoch from now() - h.seen_at)) end
+  )
+  from public.headset_sessions h
+  where h.code = upper(p_code) and h.secret = p_secret and h.created_at > now() - interval '1 day';
+$$;
+
+-- The headset page: what to play now (null for a code that doesn't work).
+create or replace function public.headset_join(p_code text, p_device jsonb default null)
+returns jsonb
+language plpgsql volatile security definer
+set search_path = public
+as $$
+declare
+  h    public.headset_sessions%rowtype;
+  lang text;
+begin
+  update public.headset_sessions
+     set joined_at = coalesce(joined_at, now()),
+         seen_at = now(),
+         -- A browser that can't show VR (say, the code typed on the computer by mistake)
+         -- doesn't replace the headset that joined.
+         device = case
+           when p_device is null or jsonb_typeof(p_device) <> 'object' or octet_length(p_device::text) >= 2000 then device
+           when device -> 'xr' = 'true'::jsonb and p_device -> 'xr' is distinct from 'true'::jsonb then device
+           else p_device
+         end
+   where code = upper(p_code) and created_at > now() - interval '1 day'
+  returning * into h;
+  if not found then
+    return null;
+  end if;
+  select coalesce(case when h.is_preview then s.definition else s.published end -> 'settings' ->> 'language', 'en')
+    into lang
+    from public.surveys s where s.id = h.survey_id;
+  return jsonb_build_object('seq', h.seq, 'question', h.question_id, 'video', h.video, 'state', h.state,
+                            'lang', lang, 'preview', h.is_preview);
+end;
+$$;
+
+-- The headset page: how video p_seq is going. False once the survey has moved on.
+create or replace function public.headset_report(p_code text, p_seq integer, p_state text, p_report jsonb)
+returns boolean
+language plpgsql volatile security definer
+set search_path = public
+as $$
+begin
+  if p_state not in ('loading', 'ready', 'playing', 'paused', 'ended', 'failed')
+     or jsonb_typeof(p_report) <> 'object' or octet_length(p_report::text) > 100000 then
+    raise exception 'invalid report';
+  end if;
+  update public.headset_sessions
+     set state = case when state = 'ended' and p_state <> 'ended' then state else p_state end,
+         report = p_report,
+         seen_at = now()
+   where code = upper(p_code) and seq = p_seq and created_at > now() - interval '1 day';
+  return found;
+end;
+$$;
+
+revoke all on function public.headset_open(uuid, boolean) from public;
+revoke all on function public.headset_assign(text, uuid, text, jsonb) from public;
+revoke all on function public.headset_status(text, uuid) from public;
+revoke all on function public.headset_join(text, jsonb) from public;
+revoke all on function public.headset_report(text, integer, text, jsonb) from public;
+grant execute on function public.headset_open(uuid, boolean) to anon, authenticated;
+grant execute on function public.headset_assign(text, uuid, text, jsonb) to anon, authenticated;
+grant execute on function public.headset_status(text, uuid) to anon, authenticated;
+grant execute on function public.headset_join(text, jsonb) to anon, authenticated;
+grant execute on function public.headset_report(text, integer, text, jsonb) to anon, authenticated;
+
 -- Videos uploaded from the builder ---------------------------------------------
 -- Owners can upload a video for a video question from their computer. The app encrypts
 -- it in the browser and stores the parts in the public bucket "survey-videos", in a

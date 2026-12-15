@@ -31,12 +31,14 @@ uniform mat3 rays;   // (ndc.x, ndc.y, 1) -> view ray; -Z is the picture's centr
 uniform vec2 span;   // the picture's angular width and height (radians)
 uniform float wrapX; // 1: the picture goes all the way round
 uniform float ready;
+uniform float crop;  // the share of the frame's height that is picture (a depth layer can sit below it)
 void main() {
   vec3 r = normalize(rays * vec3(ndc, 1.0));
   float lon = atan(r.x, -r.z), lat = asin(clamp(r.y, -1.0, 1.0));
   vec2 uv = vec2(lon / span.x + 0.5, lat / span.y + 0.5);
   if (wrapX > 0.5) uv.x = fract(uv.x);
   if (ready < 0.5 || uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  uv.y = 1.0 - crop + uv.y * crop;
   gl_FragColor = vec4(texture2D(tex, uv).rgb, 1.0);
 }`;
 
@@ -213,6 +215,8 @@ export function VideoPlayer({ settings, lang, value, onChange, labelledBy }: Vid
   const lastReport = useRef(0);
   // A problem drawing the magic window outlasts reloading the video; only a fresh start clears it.
   const drawError = useRef<string | null>(null);
+  // Rows of depth below the picture (video folders made for headsets), cropped away here.
+  const depthRows = useRef(0);
 
   const sent = useRef(value !== undefined);
   const report = useCallback((now = false) => {
@@ -258,6 +262,7 @@ export function VideoPlayer({ settings, lang, value, onChange, labelledBy }: Vid
           return;
         }
         release = opened.release;
+        depthRows.current = Math.max(0, opened.manifest?.depth?.rows ?? 0);
         // The magic window draws the video with WebGL, which needs it from this site or from a
         // host that allows it (CORS). Decrypted folders are local (blob:) anyway.
         if (wrapView && !opened.url.startsWith('blob:')) video.crossOrigin = 'anonymous';
@@ -413,7 +418,7 @@ export function VideoPlayer({ settings, lang, value, onChange, labelledBy }: Vid
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-      for (const n of ['tex', 'rays', 'span', 'wrapX', 'ready']) U[n] = gl.getUniformLocation(prog, n);
+      for (const n of ['tex', 'rays', 'span', 'wrapX', 'ready', 'crop']) U[n] = gl.getUniformLocation(prog, n);
       tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -483,7 +488,9 @@ export function VideoPlayer({ settings, lang, value, onChange, labelledBy }: Vid
         }
       }
       const s = cfg.current;
-      const frameAspect = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 1;
+      // The share of the frame that is picture (the video's own height: folders needn't say it).
+      const crop = depthRows.current > 0 && video.videoHeight > depthRows.current ? 1 - depthRows.current / video.videoHeight : 1;
+      const frameAspect = video.videoWidth && video.videoHeight ? video.videoWidth / (video.videoHeight * crop) : 1;
       const g = geometry(s.span, s.fov, frameAspect, cw / ch, s.reach);
       const v = view.current;
       const [yaw, pitch] = clampView(g, v.yaw + v.tiltYaw, v.pitch + v.tiltPitch);
@@ -495,6 +502,7 @@ export function VideoPlayer({ settings, lang, value, onChange, labelledBy }: Vid
       gl.uniform2f(U.span, g.hSpan, g.vSpan);
       gl.uniform1f(U.wrapX, g.wrap ? 1 : 0);
       gl.uniform1f(U.ready, hasFrame ? 1 : 0);
+      gl.uniform1f(U.crop, crop);
       gl.uniform1i(U.tex, 0);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       // Where the respondent looks during this second of the video.

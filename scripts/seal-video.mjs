@@ -9,6 +9,13 @@
 //
 //   node scripts/seal-video.mjs clip.mp4 out/clip --view wrap --span 180 --fov 90 \
 //        --duration 89 --width 2048 --height 2048 --title "Captured, bystander"
+//
+// A video for VR headsets can carry a depth layer below the picture (grey, white = near):
+// give the frame's full size and --depth-rows (its height in rows), --near and --far (metres
+// for white and black). See VideoManifest.depth in src/lib/video.ts.
+//
+// --key <key> seals with the key of an earlier sealing instead of a new one, so a video that
+// replaces another in the same folder keeps the same link (and the survey needs no change).
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
@@ -38,9 +45,11 @@ export function partName(index, bytes, ext) {
  * Splits (and encrypts) a file. Returns the parts, the raw key (null with plain) and a
  * key check: the words "survey-studio-video" sealed with the key, so links can be checked.
  */
-export async function sealVideo(bytes, { partSize = 16 * 1024 * 1024, plain = false } = {}) {
+export async function sealVideo(bytes, { partSize = 16 * 1024 * 1024, plain = false, reuseKey = null } = {}) {
   const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
-  const keyBytes = plain ? null : webcrypto.getRandomValues(new Uint8Array(32));
+  // reuseKey: the 32 key bytes of an earlier sealing, so a replaced video keeps its link.
+  if (reuseKey && reuseKey.length !== 32) throw new Error('--key must be the 43-character key of an earlier sealing');
+  const keyBytes = plain ? null : reuseKey ?? webcrypto.getRandomValues(new Uint8Array(32));
   const key = keyBytes ? await subtle.importKey('raw', keyBytes, { name: 'AES-GCM' }, false, ['encrypt']) : null;
   const check = key ? toBase64url(await seal(key, new TextEncoder().encode('survey-studio-video'))) : undefined;
   const parts = [];
@@ -72,12 +81,15 @@ async function main() {
   const a = args(process.argv.slice(2));
   const [input, outDir] = a._;
   if (!input || !outDir) {
-    console.error('Usage: node scripts/seal-video.mjs <video.mp4> <output folder> [--plain] [--part-mb 16] [--view wrap|flat] [--span 180] [--fov 90] [--duration s] [--width px] [--height px] [--title text]');
+    console.error(
+      'Usage: node scripts/seal-video.mjs <video.mp4> <output folder> [--plain] [--part-mb 16] [--view wrap|flat] [--span 180] [--fov 90] [--duration s] [--width px] [--height px] [--title text] [--depth-rows px --near m --far m] [--key k]',
+    );
     process.exit(1);
   }
   const bytes = await readFile(input);
   const partSize = Math.round(Number(a['part-mb'] ?? 16) * 1024 * 1024);
-  const { parts, key, check } = await sealVideo(bytes, { partSize, plain: !!a.plain });
+  const reuseKey = a.key ? new Uint8Array(Buffer.from(a.key.replace(/-/g, '+').replace(/_/g, '/'), 'base64')) : null;
+  const { parts, key, check } = await sealVideo(bytes, { partSize, plain: !!a.plain, reuseKey });
   await mkdir(outDir, { recursive: true });
   const ext = key ? 'bin' : basename(input).split('.').pop();
   const names = parts.map((p, i) => partName(i, p, ext));
@@ -96,6 +108,7 @@ async function main() {
     span: num(a.span),
     fov: num(a.fov),
     title: a.title,
+    depth: a['depth-rows'] ? { rows: num(a['depth-rows']), near: num(a.near ?? 1), far: num(a.far ?? 10) } : undefined,
     check,
   };
   await writeFile(join(outDir, 'video.json'), JSON.stringify(manifest, null, 2) + '\n');

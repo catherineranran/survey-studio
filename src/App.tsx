@@ -4,14 +4,23 @@ import { getBackend, type AuthUser, type Backend } from './lib/backend';
 import { BackendContext } from './lib/backend/context';
 import { useHashPath } from './lib/router';
 import { Dashboard } from './pages/Dashboard';
+import { HeadsetPage } from './pages/Headset';
 import { Login } from './pages/Login';
 import { PreviewWindow } from './pages/PreviewWindow';
 import { Respond } from './pages/Respond';
 import { Workspace } from './pages/Workspace';
 
 export function App() {
+  const params = new URLSearchParams(window.location.search);
+  // The headset page (…/?vr): respondents open it in their VR headset for headset videos.
+  if (params.has('vr'))
+    return (
+      <ErrorBoundary label="This page couldn’t be shown">
+        <HeadsetPage />
+      </ErrorBoundary>
+    );
   // Respondent links look like  https://…/survey-studio/?s=<survey id>&PROLIFIC_PID=…
-  const respondentId = new URLSearchParams(window.location.search).get('s');
+  const respondentId = params.get('s');
   if (respondentId)
     return (
       <ErrorBoundary label="This survey couldn’t be shown">

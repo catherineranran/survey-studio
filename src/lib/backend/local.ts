@@ -4,8 +4,9 @@
 
 import { uuid } from '../ids';
 import { normalizeSurvey } from '../templates';
-import type { PublicSurvey, ResponseData, Survey, SurveyRecord, SurveyResponse, SurveyStatus, SurveySummary } from '../types';
+import type { Lang, PublicSurvey, ResponseData, Survey, SurveyRecord, SurveyResponse, SurveyStatus, SurveySummary, VideoSettings } from '../types';
 import { COMPLETION_CODE_RE, completionUrl, type CompletionCodes } from '../prolific';
+import { REPORTED_STATES, newCode, normalizeCode, type HeadsetDevice, type HeadsetReport, type HeadsetState } from '../headset';
 import { setLocalVideoReader } from '../video';
 import { videoLinks } from '../videoUpload';
 import { createLocalVideoStore, readLocalVideo } from './localVideos';
@@ -14,6 +15,26 @@ import { BackendError, CONFLICT_MESSAGE, SHARING_NEEDS_DATABASE, binCutoff, type
 const SURVEYS_KEY = 'survey-studio.surveys.v1';
 const responsesKey = (id: string) => `survey-studio.responses.v1.${id}`;
 const codesKey = (id: string) => `survey-studio.completion.v1.${id}`;
+// Headset pairings: the headset page has to be open in this same browser (another tab).
+const HEADSETS_KEY = 'survey-studio.headsets.v1';
+const HEADSET_DAY = 86_400_000;
+
+interface LocalHeadset {
+  code: string;
+  secret: string;
+  surveyId: string;
+  preview: boolean;
+  lang: Lang;
+  seq: number;
+  question: string | null;
+  video: VideoSettings | null;
+  state: HeadsetState;
+  report: HeadsetReport;
+  device: HeadsetDevice | null;
+  joinedAt: number | null;
+  seenAt: number | null;
+  createdAt: number;
+}
 
 // Some embedded browsers block storage; fall back to memory so the app still works.
 const memory = new Map<string, string>();
@@ -64,6 +85,8 @@ export function createLocalBackend(): Backend {
   const all = (): SurveyRecord[] => readJSON<SurveyRecord[]>(SURVEYS_KEY, []);
   const saveAll = (list: SurveyRecord[]) => store.set(SURVEYS_KEY, JSON.stringify(list));
   const responses = (id: string): SurveyResponse[] => readJSON<SurveyResponse[]>(responsesKey(id), []);
+  const headsets = (): LocalHeadset[] => readJSON<LocalHeadset[]>(HEADSETS_KEY, []);
+  const saveHeadsets = (list: LocalHeadset[]) => store.set(HEADSETS_KEY, JSON.stringify(list));
   const update = (id: string, fn: (r: SurveyRecord) => void): SurveyRecord => {
     const list = all();
     const rec = list.find((r) => r.id === id);
@@ -267,6 +290,86 @@ export function createLocalBackend(): Backend {
       if (!r || r.meta?.preview || !rec || rec.deletedAt) return null;
       const code = readJSON<CompletionCodes>(codesKey(surveyId), {})[r.meta?.status || 'complete'];
       return code && COMPLETION_CODE_RE.test(code) ? completionUrl(code) : null;
+    },
+
+    async headsetOpen(surveyId, preview) {
+      const rec = all().find((r) => r.id === surveyId);
+      if (!rec || rec.deletedAt || (!preview && !rec.published)) throw new BackendError('Survey not found', 'not_found');
+      if (!preview && rec.status !== 'open') throw new BackendError('Survey is closed', 'closed');
+      const list = headsets().filter((h) => Date.now() - h.createdAt < HEADSET_DAY);
+      let code = newCode();
+      while (list.some((h) => h.code === code)) code = newCode();
+      const h: LocalHeadset = {
+        code,
+        secret: uuid(),
+        surveyId,
+        preview,
+        lang: (preview ? rec.definition : rec.published!).settings.language,
+        seq: 0,
+        question: null,
+        video: null,
+        state: 'waiting',
+        report: {},
+        device: null,
+        joinedAt: null,
+        seenAt: null,
+        createdAt: Date.now(),
+      };
+      saveHeadsets([...list, h]);
+      return { code, secret: h.secret };
+    },
+    async headsetAssign(pairing, questionId, video) {
+      const list = headsets();
+      const h = list.find((x) => x.code === pairing.code && x.secret === pairing.secret && Date.now() - x.createdAt < HEADSET_DAY);
+      if (!h) throw new BackendError('This headset code has expired.', 'not_found');
+      if (h.question === questionId && h.state !== 'failed') return h.seq;
+      let v: VideoSettings | null = null;
+      if (h.preview) v = video ?? null;
+      else {
+        const rec = all().find((r) => r.id === h.surveyId);
+        const q = rec?.published?.blocks.flatMap((b) => b.questions).find((x) => x.id === questionId && x.type === 'video');
+        v = q?.video?.delivery === 'headset' ? q.video : null;
+      }
+      if (!v) throw new BackendError('This video isn’t in the published survey.', 'not_found');
+      Object.assign(h, { seq: h.seq + 1, question: questionId, video: clone(v), state: 'waiting', report: {} });
+      saveHeadsets(list);
+      return h.seq;
+    },
+    async headsetStatus(pairing) {
+      const h = headsets().find((x) => x.code === pairing.code && x.secret === pairing.secret && Date.now() - x.createdAt < HEADSET_DAY);
+      if (!h) return null;
+      return {
+        seq: h.seq,
+        question: h.question,
+        state: h.state,
+        report: h.report,
+        joined: h.joinedAt !== null,
+        device: h.device,
+        seen: h.seenAt === null ? null : Math.max(0, Math.round((Date.now() - h.seenAt) / 1000)),
+      };
+    },
+    async headsetJoin(code, device) {
+      const list = headsets();
+      const h = list.find((x) => x.code === normalizeCode(code) && Date.now() - x.createdAt < HEADSET_DAY);
+      if (!h) return null;
+      h.joinedAt ??= Date.now();
+      h.seenAt = Date.now();
+      // A browser that can't show VR (say, the code typed on the computer by mistake) doesn't
+      // replace the headset that joined.
+      if (device && !(h.device?.xr && !device.xr)) h.device = device;
+      saveHeadsets(list);
+      return { seq: h.seq, question: h.question, video: h.video, state: h.state, lang: h.lang, preview: h.preview };
+    },
+    async headsetReport(code, seq, state, report) {
+      if (!REPORTED_STATES.includes(state)) throw new BackendError('Unknown headset state.', 'unknown');
+      const list = headsets();
+      const h = list.find((x) => x.code === normalizeCode(code) && x.seq === seq && Date.now() - x.createdAt < HEADSET_DAY);
+      if (!h) return false;
+      if (h.state !== 'ended' || state === 'ended') h.state = state;
+      h.report = report;
+      h.seenAt = Date.now();
+      saveHeadsets(list);
+      return true;
     },
 
     videoStore() {

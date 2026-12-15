@@ -16,7 +16,8 @@ export function VideoEditor({ survey, q, change }: { survey: Survey; q: Question
   const v = { ...VIDEO_DEFAULTS, ...q.video };
   const set = (patch: Partial<VideoSettings>, key?: string) => change((x) => void (x.video = { ...VIDEO_DEFAULTS, ...x.video, ...patch }), key);
   const link = parseVideoLink(v.src);
-  const [check, setCheck] = useState<{ ok: boolean; text: string } | null>(null);
+  const [check, setCheck] = useState<{ ok: boolean; text: string; depth?: boolean } | null>(null);
+  const headset = v.delivery === 'headset';
   // A pasted video folder suggests how to show it; take that once, for the new link.
   const appliedFor = useRef(v.src);
 
@@ -52,8 +53,9 @@ export function VideoEditor({ survey, q, change }: { survey: Survey; q: Question
           m.duration ? clock(m.duration) : null,
           m.width && m.height ? `${m.width} × ${m.height}` : null,
           m.bytes ? `${megabytes(m.bytes)} MB` : null,
+          m.depth ? 'with a depth layer for headsets' : null,
         ];
-        setCheck({ ok: true, text: `Found: ${parts.filter(Boolean).join(' · ')}` });
+        setCheck({ ok: true, text: `Found: ${parts.filter(Boolean).join(' · ')}`, depth: !!m.depth });
         if (appliedFor.current !== v.src) {
           appliedFor.current = v.src;
           if (m.view || m.span || m.fov) set({ view: m.view ?? v.view, span: m.span ?? v.span, fov: m.fov ?? v.fov });
@@ -152,13 +154,54 @@ export function VideoEditor({ survey, q, change }: { survey: Survey; q: Question
           onChange={(e) => set({ src: e.target.value.trim(), name: undefined }, 'src')}
         />
       </Field>
-      <Field label="Shown as" htmlFor={`${id}-view`}>
-        <select id={`${id}-view`} className="input" value={v.view} onChange={(e) => set({ view: e.target.value as VideoSettings['view'] })}>
-          <option value="wrap">Magic window: respondents look around in it</option>
-          <option value="flat">Ordinary video</option>
+      <Field
+        label="Where respondents watch it"
+        htmlFor={`${id}-delivery`}
+        hint={
+          headset
+            ? 'The survey shows a short address and a code. Respondents open the address in their headset’s browser, enter the code and watch the video there in VR; the survey goes on once the headset reports the end. Needs the Supabase database (without it, open the headset page in another tab of this browser to test).'
+            : undefined
+        }
+      >
+        <select
+          id={`${id}-delivery`}
+          className="input"
+          value={headset ? 'headset' : 'screen'}
+          onChange={(e) => set(e.target.value === 'headset' ? { delivery: 'headset', view: 'wrap', depth: v.depth ?? true } : { delivery: undefined })}
+        >
+          <option value="screen">On the survey page</option>
+          <option value="headset">On the respondent’s VR headset</option>
         </select>
       </Field>
-      {v.view === 'wrap' && (
+      {headset && (
+        <>
+          <Field label="Picture reaches around (°)" htmlFor={`${id}-hspan`} hint="180 for VR180 footage: the picture then covers the front half around the viewer.">
+            <NumberInput id={`${id}-hspan`} value={v.span} min={60} max={360} onChange={(n) => n !== null && set({ span: Math.max(60, Math.min(360, n)) }, 'span')} />
+          </Field>
+          <Toggle
+            label="3D from the video’s depth layer"
+            hint={
+              check?.ok && check.depth === false
+                ? 'This video folder has no depth layer, so it plays as a flat picture (mono) either way.'
+                : 'Each eye sees the picture from its own position, so it looks three-dimensional and shifts a little when the head moves. Off: both eyes see the same flat picture at infinity (mono VR180). Needs a video folder with a depth layer.'
+            }
+            checked={v.depth !== false}
+            onChange={(on) => set({ depth: on })}
+          />
+        </>
+      )}
+      {!headset && (
+        <Field label="Shown as" htmlFor={`${id}-view`}>
+          <select id={`${id}-view`} className="input" value={v.view} onChange={(e) => set({ view: e.target.value as VideoSettings['view'] })}>
+            <option value="wrap">Magic window: respondents look around in it</option>
+            <option value="flat">Ordinary video</option>
+          </select>
+        </Field>
+      )}
+      {!headset && check?.depth && v.view === 'flat' && (
+        <p className="field-error">This video folder has a depth layer below the picture, which an ordinary video would show. Use the magic window or headset delivery.</p>
+      )}
+      {!headset && v.view === 'wrap' && (
         <>
           <div className="grid-2">
             <Field label="Picture reaches around (°)" htmlFor={`${id}-span`} hint="180 for VR180 footage, 360 for 360° video.">
@@ -190,17 +233,20 @@ export function VideoEditor({ survey, q, change }: { survey: Survey; q: Question
           />
         </>
       )}
-      <Toggle
-        label="Fill the window while it plays"
-        hint="Starting the video enlarges it to the whole browser window. When it ends, it goes back to its place on the page, where respondents continue. Esc or “Exit full screen” makes it smaller earlier."
-        checked={!!v.fillWindow}
-        onChange={(on) => set({ fillWindow: on })}
-      />
+      {!headset && (
+        <Toggle
+          label="Fill the window while it plays"
+          hint="Starting the video enlarges it to the whole browser window. When it ends, it goes back to its place on the page, where respondents continue. Esc or “Exit full screen” makes it smaller earlier."
+          checked={!!v.fillWindow}
+          onChange={(on) => set({ fillWindow: on })}
+        />
+      )}
       <p className="hint">
         {q.required
           ? 'Respondents can continue once they’ve watched it to the end (or if it can’t play on their device).'
           : 'Respondents can continue without watching. Switch on Required to make them watch it to the end.'}{' '}
-        The data records seconds played, whether it reached the end{v.view === 'wrap' ? ' and where people looked each second' : ''}.
+        The data records seconds played, whether it reached the end{v.view === 'wrap' ? ' and where people looked each second' : ''}
+        {headset ? ', plus the headset’s code, browser, time in VR, how often they left VR and how far the head moved' : ''}.
       </p>
       {uploads && store && libraryOpen && (
         <UploadedVideos

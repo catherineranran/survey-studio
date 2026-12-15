@@ -81,7 +81,7 @@ export function questionColumns(q: Question, mode: ValueMode): Column[] {
           },
         },
       ];
-      if (q.video?.view === 'wrap')
+      if (q.video?.view === 'wrap' || q.video?.delivery === 'headset')
         cols.push({
           name: `${v}_look`,
           label: `${title} (where they looked, each second)`,
@@ -93,6 +93,27 @@ export function questionColumns(q: Question, mode: ValueMode): Column[] {
           },
         });
       cols.push({ name: `${v}_error`, label: `${title} (playback problem)`, type, notes: 'Why the video couldn’t be played; empty when it played', get: (r) => va(r)?.err ?? null });
+      if (q.video?.delivery === 'headset') {
+        const vr = (r: SurveyResponse) => va(r)?.vr;
+        const yesNo = (x: boolean | undefined) => (x === undefined ? null : mode === 'codes' ? (x ? 1 : 0) : x ? 'Yes' : 'No');
+        const yn = [
+          { code: 1, label: 'Yes' },
+          { code: 0, label: 'No' },
+        ];
+        cols.push(
+          { name: `${v}_vr_code`, label: `${title} (headset code)`, type: 'Text', notes: 'The code the respondent typed into the headset', get: (r) => vr(r)?.code || null },
+          { name: `${v}_vr_device`, label: `${title} (headset browser)`, type: 'Text', notes: 'User agent of the browser that played the video, e.g. … OculusBrowser … Quest 3', get: (r) => vr(r)?.ua ?? null },
+          { name: `${v}_vr_capable`, label: `${title} (browser could show VR)`, type, values: yn, get: (r) => yesNo(vr(r)?.xr) },
+          { name: `${v}_vr_depth`, label: `${title} (played in 3D from depth)`, type, values: yn, get: (r) => yesNo(vr(r)?.depth) },
+          { name: `${v}_vr_time`, label: `${title} (seconds in VR)`, type, notes: 'Seconds in VR while the video played', get: (r) => vr(r)?.vrSec ?? null },
+          { name: `${v}_vr_exits`, label: `${title} (times VR was left)`, type, notes: 'Times the respondent left VR or took the headset off before the end', get: (r) => vr(r)?.exits ?? null },
+          { name: `${v}_vr_attempts`, label: `${title} (times started on the headset)`, type, notes: 'Times the video was started on the headset: more than 1 if the headset page was reloaded or the video retried (seconds, time in VR, exits and head travel are totals over attempts)', get: (r) => vr(r)?.attempts ?? null },
+          { name: `${v}_vr_travel`, label: `${title} (head travel, m)`, type, notes: 'How far the head moved in total while the video played, in metres (from positions 0.1 s apart)', get: (r) => vr(r)?.travel ?? null },
+          { name: `${v}_vr_offset`, label: `${title} (head offset, m)`, type, notes: 'Furthest the head got from where it was when the picture was placed in front of the respondent (on entering VR), in metres', get: (r) => vr(r)?.offset ?? null },
+          { name: `${v}_vr_started`, label: `${title} (started in the headset)`, type: 'Text', notes: 'ISO time, the headset’s clock', get: (r) => vr(r)?.started ?? null },
+          { name: `${v}_vr_ended`, label: `${title} (ended in the headset)`, type: 'Text', notes: 'ISO time, the headset’s clock', get: (r) => vr(r)?.ended ?? null },
+        );
+      }
       return cols;
     }
     case 'single_choice':
