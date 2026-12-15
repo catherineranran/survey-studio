@@ -6,13 +6,15 @@ export { BIN_DAYS, BackendError } from './types';
 
 declare global {
   interface Window {
-    SURVEY_STUDIO_CONFIG?: { supabaseUrl?: string; supabaseAnonKey?: string };
+    SURVEY_STUDIO_CONFIG?: { supabaseUrl?: string; supabaseAnonKey?: string; headsetAddress?: string };
   }
 }
 
 export interface AppConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;
+  /** A short address that opens the headset page (…/?vr), shown to respondents of headset videos. */
+  headsetAddress: string;
 }
 
 /** Reads the Supabase settings from build-time variables or public/config.js. */
@@ -21,6 +23,7 @@ export function readConfig(): AppConfig {
   return {
     supabaseUrl: String(import.meta.env.VITE_SUPABASE_URL || runtime?.supabaseUrl || '').trim(),
     supabaseAnonKey: String(import.meta.env.VITE_SUPABASE_ANON_KEY || runtime?.supabaseAnonKey || '').trim(),
+    headsetAddress: String(import.meta.env.VITE_HEADSET_ADDRESS || runtime?.headsetAddress || '').trim(),
   };
 }
 

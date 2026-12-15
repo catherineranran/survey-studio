@@ -5395,3 +5395,240 @@ body.vp-filled {
     padding-top: 32px;
   }
 }
+
+/* ------------------------------------------------------------------ headset videos */
+/* The survey page's side: address, code and what the headset reports. */
+
+.hs {
+  display: grid;
+  gap: 12px;
+  padding: 18px 20px;
+  background: var(--paper);
+  border: 1.5px solid var(--form);
+  border-radius: var(--r-m);
+}
+
+.hs.is-done {
+  border-color: var(--line);
+}
+
+.hs-title {
+  font-weight: 650;
+}
+
+.hs-steps {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding-left: 1.4em;
+}
+
+.hs-address,
+.hs-code {
+  font-family: var(--mono);
+  font-weight: 700;
+  color: var(--form-strong);
+  overflow-wrap: anywhere;
+}
+
+.hs-code {
+  display: inline-block;
+  padding: 2px 10px;
+  font-size: calc(24px * var(--rs, 1));
+  letter-spacing: 0.18em;
+  background: var(--form-tint);
+  border-radius: var(--r-s);
+}
+
+.hs-status {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.hs-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ink-3);
+  transform: translateY(-1px);
+}
+
+.hs-dot.is-loading,
+.hs-dot.is-ready,
+.hs-dot.is-playing,
+.hs-dot.is-ended {
+  background: var(--form);
+}
+
+.hs-dot.is-waiting,
+.hs-dot.is-loading,
+.hs-dot.is-playing {
+  animation: hs-pulse 1.4s ease-in-out infinite;
+}
+
+.hs-dot.is-paused {
+  background: var(--logic);
+}
+
+.hs-dot.is-failed {
+  background: var(--danger);
+}
+
+@keyframes hs-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hs-dot {
+    animation: none !important;
+  }
+}
+
+.hs-track,
+.vrp-track {
+  display: block;
+  height: 4px;
+  overflow: hidden;
+  background: var(--line-2);
+  border-radius: 2px;
+}
+
+.hs-track > span,
+.vrp-track > span {
+  display: block;
+  height: 100%;
+  background: var(--form);
+}
+
+.hs-note {
+  font-size: calc(14.5px * var(--rs, 1));
+  color: var(--ink-2);
+}
+
+.hs-help {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-2);
+  font-size: calc(15px * var(--rs, 1));
+}
+
+/* The headset page (…/?vr), read in a VR headset's browser: large and plain. */
+
+.vrp {
+  min-height: 100vh;
+  background: var(--canvas);
+  color: var(--ink);
+  font-size: 22px;
+  line-height: 1.5;
+}
+
+.vrp-main {
+  display: grid;
+  gap: 20px;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 40px 24px 60px;
+}
+
+.vrp-title {
+  font-size: 32px;
+  letter-spacing: -0.015em;
+}
+
+.vrp-card {
+  display: grid;
+  gap: 16px;
+  justify-items: start;
+  padding: 26px 28px;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--r-l);
+}
+
+.vrp-card .vrp-track {
+  justify-self: stretch;
+}
+
+.vrp-label {
+  font-weight: 600;
+}
+
+.vrp-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+}
+
+.vrp-code {
+  width: 8ch;
+  padding: 10px 14px;
+  font-family: var(--mono);
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--ink);
+  background: var(--paper);
+  border: 2px solid var(--line);
+  border-radius: var(--r-m);
+}
+
+.vrp-code:focus {
+  outline: 3px solid var(--form);
+  outline-offset: 2px;
+}
+
+.vrp .btn {
+  font-size: 22px;
+  min-height: 56px;
+  padding-inline: 26px;
+}
+
+.vrp-enter.btn {
+  font-size: 26px;
+  min-height: 72px;
+  padding-inline: 44px;
+}
+
+.vrp-big {
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.vrp-small {
+  font-size: 17px;
+  color: var(--ink-2);
+}
+
+.vrp-warn {
+  padding: 12px 16px;
+  background: var(--logic-tint);
+  border-radius: var(--r-m);
+}
+
+.vrp-error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.vrp-preview {
+  display: grid;
+  gap: 10px;
+}
+
+.vrp-canvas {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #000;
+  border-radius: var(--r-m);
+  touch-action: none;
+  cursor: grab;
+}

@@ -10,4 +10,8 @@
 window.SURVEY_STUDIO_CONFIG = {
   supabaseUrl: 'https://dcucmzobeolwvhibavfl.supabase.co',
   supabaseAnonKey: 'sb_publishable_T_E73ky6YPaN7ZYvT-xE-A_J88sI5Oi',
+  // Headset videos: the short address respondents type into their VR headset's browser.
+  // ranranli.net/vr forwards to this app's headset page (…/survey-studio/?vr). Leave it
+  // empty to show the app's own address instead.
+  headsetAddress: 'ranranli.net/vr',
 };

@@ -128,6 +128,53 @@ export interface VideoSettings {
    * continue. Unset: it stays on the page unless respondents choose Full screen.
    */
   fillWindow?: boolean;
+  /**
+   * Where respondents watch it. Unset or 'screen': on the survey page. 'headset': on their
+   * own VR headset. The survey page shows a short address and a code; respondents open the
+   * address in the headset's browser, enter the code and watch the video there in VR
+   * (WebXR), as a picture `span` degrees around them. The survey continues on the
+   * computer once the headset reports the end. `fov`, `reach`, `tilt` and `fillWindow`
+   * don't apply.
+   */
+  delivery?: 'screen' | 'headset';
+  /**
+   * headset: use the video folder's depth layer (video.json `depth`): each eye then sees
+   * the picture from its own position, so it looks three-dimensional, with parallax when
+   * the head moves. Without it, or for folders without depth, both eyes see the same
+   * flat picture at infinity (mono VR180).
+   */
+  depth?: boolean;
+}
+
+/** What the headset reported, for videos watched on a VR headset (`delivery: 'headset'`). */
+export interface HeadsetRecord {
+  /** The pairing code the respondent typed into the headset. */
+  code: string;
+  /** The headset browser's user agent, e.g. "… OculusBrowser/41.0 … Quest 3 …". */
+  ua?: string;
+  /** The headset's browser could show VR (WebXR immersive-vr). */
+  xr?: boolean;
+  /** Played with the depth layer (3D), not as a flat picture. */
+  depth?: boolean;
+  /** When the video first started and when it ended (ISO times, the headset's clock). */
+  started?: string;
+  ended?: string;
+  /** Seconds spent in VR while the video was on. */
+  vrSec?: number;
+  /** Times the respondent left VR (or took off the headset) before the end. */
+  exits?: number;
+  /** How far the head moved in total, and at most from where it started (metres). */
+  travel?: number;
+  offset?: number;
+  /**
+   * Times the video was started on the headset: more than 1 when the headset page was
+   * reloaded or the video retried, which starts it again. Times and counts add up over
+   * attempts; `look` keeps the latest attempt's direction for each second.
+   */
+  attempts?: number;
+  /** Bookkeeping for adding up attempts: the current attempt's start, and the totals before it. */
+  run?: string;
+  base?: { sec: number; vrSec: number; exits: number; travel: number };
 }
 
 /** What a video question records for each respondent. */
@@ -144,6 +191,8 @@ export interface VideoAnswer {
   look?: ([number, number] | null)[];
   /** Why the video couldn't be played. Respondents can continue anyway. */
   err?: string;
+  /** headset delivery: the pairing and what the headset reported. */
+  vr?: HeadsetRecord;
 }
 
 export interface Question {

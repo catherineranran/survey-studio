@@ -6,6 +6,7 @@ import type { AnswerValue, Choice, Lang, Question, VideoAnswer } from '../lib/ty
 import { parseVideoLink } from '../lib/video';
 import { RichText, plainText } from './RichText';
 import { AutoTextarea, Button, Icon, IconButton, useMediaQuery } from './ui';
+import { HeadsetHandoff } from './HeadsetHandoff';
 import { VideoPlayer } from './VideoPlayer';
 
 export interface QuestionViewProps {
@@ -174,6 +175,8 @@ function Control(props: QuestionViewProps & { pipe: (s: string | undefined) => s
     case 'video':
       // The builder canvas shows what will play without loading it.
       if (disabled || !q.video || !parseVideoLink(q.video.src)) return <VideoPlaceholder q={q} />;
+      if (q.video.delivery === 'headset')
+        return <HeadsetHandoff questionId={q.id} settings={q.video} lang={lang} value={value as VideoAnswer | undefined} onChange={onChange} labelledBy={a11y['aria-labelledby']} />;
       return <VideoPlayer settings={q.video} lang={lang} value={value as VideoAnswer | undefined} onChange={onChange} labelledBy={a11y['aria-labelledby']} />;
     default:
       return null;
@@ -194,8 +197,8 @@ function VideoPlaceholder({ q }: { q: Question }) {
   return (
     <div className="vp-placeholder">
       <Icon name="play" size={26} />
-      <span className="vp-placeholder-title">{!v?.src?.trim() ? 'No video yet' : !link ? 'This video link doesn’t work' : v.view === 'wrap' ? `Magic window: ${v.span}° picture, ${v.fov}° visible${v.reach && v.reach < v.span ? `, look around within ${v.reach}°` : ''}` : 'Video'}</span>
-      {link && v?.fillWindow && <span className="vp-placeholder-note">Fills the window while it plays</span>}
+      <span className="vp-placeholder-title">{!v?.src?.trim() ? 'No video yet' : !link ? 'This video link doesn’t work' : v.delivery === 'headset' ? `On the respondent’s VR headset: ${v.span}° picture${v.depth ? ', 3D from its depth layer' : ', mono'}` : v.view === 'wrap' ? `Magic window: ${v.span}° picture, ${v.fov}° visible${v.reach && v.reach < v.span ? `, look around within ${v.reach}°` : ''}` : 'Video'}</span>
+      {link && v?.delivery !== 'headset' && v?.fillWindow && <span className="vp-placeholder-note">Fills the window while it plays</span>}
       {name && <span className="vp-placeholder-src">{name}</span>}
     </div>
   );

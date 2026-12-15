@@ -1,3 +1,4 @@
+import type { HeadsetDevice, HeadsetPairing, HeadsetReport, HeadsetState, HeadsetStatus, HeadsetTask } from '../headset';
 import type { CompletionCodes } from '../prolific';
 import type {
   PublicSurvey,
@@ -7,6 +8,7 @@ import type {
   SurveyResponse,
   SurveyStatus,
   SurveySummary,
+  VideoSettings,
 } from '../types';
 
 export interface AuthUser {
@@ -148,6 +150,25 @@ export interface Backend {
   setCompletionCodes(surveyId: string, codes: CompletionCodes): Promise<void>;
   /** After a response is stored: the Prolific completion link for the ending it reached, or null. */
   completionLink(surveyId: string, responseId: string): Promise<string | null>;
+
+  /**
+   * Videos watched on a VR headset (lib/headset.ts). The survey page opens a pairing for a
+   * respondent's run: published, open surveys only, or with `preview` the owner's own
+   * survey (its videos then come from the page, not the published version).
+   */
+  headsetOpen(surveyId: string, preview: boolean): Promise<HeadsetPairing>;
+  /**
+   * Puts a headset video question on the pairing and returns its number (seq). The same
+   * question again changes nothing, unless the headset reported that it failed. `video`
+   * counts for previews only.
+   */
+  headsetAssign(pairing: HeadsetPairing, questionId: string, video?: VideoSettings): Promise<number>;
+  /** Null for a pairing that has expired (a day after it was opened). */
+  headsetStatus(pairing: HeadsetPairing): Promise<HeadsetStatus | null>;
+  /** The headset page: what to play now. Null for a code that doesn't (or no longer) work. */
+  headsetJoin(code: string, device: HeadsetDevice): Promise<HeadsetTask | null>;
+  /** The headset page: how the video `seq` is going. False if the survey has moved on to another video. */
+  headsetReport(code: string, seq: number, state: HeadsetState, report: HeadsetReport): Promise<boolean>;
 }
 
 /** How long deleted surveys stay in the bin. */

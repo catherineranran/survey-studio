@@ -7,6 +7,7 @@ import { shareToken } from '../ids';
 import { normalizeSurvey } from '../templates';
 import type { PublicSurvey, ResponseData, Survey, SurveyRecord, SurveyResponse, SurveyStatus, SurveySummary } from '../types';
 import type { CompletionCodes } from '../prolific';
+import { HEADSET_STATES, normalizeCode, type HeadsetState, type HeadsetStatus, type HeadsetTask } from '../headset';
 import { cancelled, videoLinks } from '../videoUpload';
 import {
   BackendError,
@@ -445,6 +446,53 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
       const { data, error } = await sb.rpc('completion_link', { p_response: responseId });
       if (error) fail(error);
       return typeof data === 'string' && data.startsWith('https://') ? data : null;
+    },
+
+    // Headset videos: the headset_* functions of schema.sql (respondents never touch the table).
+    async headsetOpen(surveyId, preview) {
+      const { data, error } = await sb.rpc('headset_open', { p_survey: surveyId, p_preview: preview });
+      if (error) fail(error, 'The headset code couldn’t be made.');
+      const d = data as { code: string; secret: string };
+      return { code: d.code, secret: d.secret };
+    },
+    async headsetAssign(pairing, questionId, video) {
+      const { data, error } = await sb.rpc('headset_assign', { p_code: pairing.code, p_secret: pairing.secret, p_question: questionId, p_video: video ?? null });
+      if (error) fail(error);
+      return Number(data);
+    },
+    async headsetStatus(pairing) {
+      const { data, error } = await sb.rpc('headset_status', { p_code: pairing.code, p_secret: pairing.secret });
+      if (error) fail(error);
+      if (!data) return null;
+      const d = data as Partial<HeadsetStatus> & { seen: number | null };
+      return {
+        seq: Number(d.seq ?? 0),
+        question: d.question ?? null,
+        state: HEADSET_STATES.includes(d.state as HeadsetState) ? (d.state as HeadsetState) : 'waiting',
+        report: d.report && typeof d.report === 'object' ? d.report : {},
+        joined: !!d.joined,
+        device: d.device ?? null,
+        seen: d.seen === null || d.seen === undefined ? null : Number(d.seen),
+      };
+    },
+    async headsetJoin(code, device) {
+      const { data, error } = await sb.rpc('headset_join', { p_code: normalizeCode(code), p_device: device });
+      if (error) fail(error);
+      if (!data) return null;
+      const d = data as Partial<HeadsetTask> & { video: unknown };
+      return {
+        seq: Number(d.seq ?? 0),
+        question: d.question ?? null,
+        video: d.video && typeof d.video === 'object' ? (d.video as HeadsetTask['video']) : null,
+        state: HEADSET_STATES.includes(d.state as HeadsetState) ? (d.state as HeadsetState) : 'waiting',
+        lang: d.lang === 'de' ? 'de' : 'en',
+        preview: !!d.preview,
+      };
+    },
+    async headsetReport(code, seq, state, report) {
+      const { data, error } = await sb.rpc('headset_report', { p_code: normalizeCode(code), p_seq: seq, p_state: state, p_report: report });
+      if (error) fail(error);
+      return data === true;
     },
 
     // Uploaded videos: <owner id>/<upload id>/ in the public survey-videos bucket. Only the

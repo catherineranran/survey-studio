@@ -29,6 +29,23 @@ export function lintSurvey(s: Survey): Issue[] {
 
   if (!questions.some((q) => TYPE_INFO[q.type].answerable)) err('Add at least one question respondents can answer.');
 
+  // Headset videos: the headset plays one at a time, so each needs a page of its own.
+  for (const b of s.blocks) {
+    const headset = (q: Question) => q.type === 'video' && q.video?.delivery === 'headset';
+    if (b.pageMode === 'each' || b.questions.filter(headset).length < 2) continue;
+    let onPage = 0;
+    let shared = !!b.randomizeQuestions; // shuffled questions can move between pages
+    for (const q of b.questions) {
+      if (q.type === 'page_break') onPage = 0;
+      else if (headset(q) && ++onPage > 1) shared = true;
+    }
+    if (shared)
+      warn(
+        `“${b.title}” can show two headset videos on one page${b.randomizeQuestions ? ' (its questions are shuffled)' : ''}, but the headset plays one at a time. Give each its own page: a page break between them, or one question per page${b.randomizeQuestions ? ' without shuffling' : ''}.`,
+        { blockId: b.id },
+      );
+  }
+
   // Appearance: colours people can read.
   const textRatio = textContrast(s.settings);
   if (textRatio < READABLE)
@@ -92,8 +109,11 @@ export function lintSurvey(s: Survey): Issue[] {
       if (!src) err(`${label} has no video yet. Add a video link.`, where);
       else if (!link) err(`${label}: the video link should start with https:// and end in .mp4, .webm or .mov, or be a video folder link (…/video.json).`, where);
       else if (/^http:/i.test(src)) err(`${label}: the video link points to this computer (localhost), so respondents can’t load it.`, where);
-      else if (link.kind === 'file' && q.video?.view === 'wrap' && typeof window !== 'undefined' && new URL(link.url).origin !== window.location.origin)
-        warn(`${label} plays a video from another website as a magic window. That only works if the site allows it (CORS); check it in the preview.`, where);
+      else if (link.kind === 'file' && (q.video?.view === 'wrap' || q.video?.delivery === 'headset') && typeof window !== 'undefined' && new URL(link.url).origin !== window.location.origin)
+        warn(
+          `${label} plays a video from another website ${q.video?.delivery === 'headset' ? 'in VR headsets' : 'as a magic window'}. That only works if the site allows it (CORS); check it in the preview.`,
+          where,
+        );
     }
     const v = q.validation;
     if (q.type === 'short_text' && v?.format === 'regex') {

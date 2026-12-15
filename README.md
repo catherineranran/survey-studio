@@ -10,6 +10,7 @@ It is a static web app. Run it on your laptop, host it free on GitHub Pages, and
 - 15 question types: multiple choice, checkboxes, dropdown, rank order, rating scale (numbered bubbles or stars), matrix / Likert table, slider, Net Promoter Score, short text, paragraph, number, date, consent, constant sum, and text blocks for instructions or vignettes
 - Images and videos in any text: a video file (.mp4, .webm), or a YouTube, Vimeo or Google Drive link
 - Video questions: an ordinary video, or a magic window into 140°, 180° or 360° footage that respondents look around in (drag, arrow keys, or moving the phone). They can be required to watch to the end, and the data records seconds played, whether it reached the end, and where people looked each second
+- Videos on the respondent's own VR headset: the survey shows a short code, respondents type it into the headset page in their headset's browser and watch the video there in VR (180° or 360°, in 3D if the video has a depth layer), and the survey goes on when it has ended
 - Blocks and pages: all questions of a block on one page, one per page, or split wherever you add a page break (page breaks stay put when questions are shuffled)
 - Forced response or optional for a whole block at once; new questions follow the block, and single questions can still differ
 - Likert presets in English and German (agreement, frequency, satisfaction, importance, likelihood, quality)
@@ -126,6 +127,8 @@ When someone who came from Prolific reaches an ending with a code, they're sent 
 
 **Video questions (magic window).** Add a *Video* question (under Research), then choose *Upload a video…* to pick the file on your computer, or paste the video's link. *Shown as: Magic window* lets respondents look around in wrap-around footage: set how far the picture reaches around them (140°, 180° for VR180, 360°) and how much is visible at once. *Look-around area* keeps people to the central part of a picture, so conditions can match: a 180° video limited to 140° turns exactly as far as a 140° one. *Fill the window while it plays* (on for new video questions) enlarges the player to the whole browser window when the video starts; when it ends, it goes back to its place on the page, where respondents continue (Esc or *Exit full screen* makes it smaller earlier). With *Required* on, Next appears once the video has ended. If a video can't play on someone's device, they can continue and the reason is saved (`<name>_error`), so nobody gets stuck. Exports get `<name>_sec` (seconds played), `<name>_end` (watched to the end) and, for magic windows, `<name>_look`: one `[yaw, pitch]` per second of the video, in degrees from straight ahead (yaw > 0 right, pitch > 0 up). Mention the viewing data in your consent text.
 
+**Videos on a VR headset.** For studies where people watch at home on their own headset (Meta Quest, Pico and other headsets whose browser shows WebXR), set *Where respondents watch it* to *On the respondent's VR headset*. The survey then shows three steps instead of a player: put on the headset, open the headset page (the short address in `headsetAddress` in [`public/config.js`](public/config.js), e.g. `ranranli.net/vr`, which must forward to `…/survey-studio/?vr`; empty shows the app's own address), and type the code shown. The headset loads the video, *Enter VR* starts it after a short countdown, and it plays once without controls; taking the headset off or leaving VR pauses it. The survey page follows along (loading, playing 0:42 of 1:30, …) and lets respondents continue at the end; the code is typed once, and later headset videos in the same survey appear on the headset by themselves (give each its own page; the survey checker warns otherwise). Going back to a video already watched leaves its answer as it is. If the headset doesn't work, respondents can continue without the video after three minutes and that is recorded. Besides `_sec`, `_end`, `_look` and `_error`, exports get `_vr_code`, `_vr_device` (the headset browser's user agent), `_vr_capable`, `_vr_depth`, `_vr_time` (seconds in VR while it played), `_vr_exits`, `_vr_attempts` (more than 1 if the headset page was reloaded, which starts the video again; times and counts add up), `_vr_travel` and `_vr_offset` (head movement in metres), `_vr_started` and `_vr_ended`. A video folder made with a depth layer (below) plays in 3D: each eye sees the picture from its own position, and moving the head shows parallax; turn *3D from the video's depth layer* off to show it flat. Headset videos need the latest `supabase/schema.sql`. To check a video in a headset without a survey, open `…/survey-studio/?vr#v=<video link, URL-encoded>&span=180&depth=1` there (add `&near=1&far=4` to try other depth scales); on a computer the same link shows a preview you can drag.
+
 **Videos uploaded from the builder.** *Upload a video…* in a video question encrypts the file in your browser (into a video folder, as below) and stores it in your Supabase project, in the public bucket `survey-videos`; the video link is filled in for you, key included. Only you can add, list or delete your uploads; respondents' browsers download the sealed files and open them with the key from the survey's link, so nobody needs a password. The upload carries on while you keep working (another question, another tab of the survey); keep the browser tab open until it's done. *Uploaded videos* lists your uploads with the surveys that show them: *Use here* puts one into another question, and an upload no survey shows any more can be deleted (it can't be reused, because its key was only in a survey's link). Uploading needs the latest `supabase/schema.sql` (run it again in the SQL Editor); if the bucket can't be made there, create it under **Storage → New bucket** (name `survey-videos`, public) and run the file again. Without Supabase, uploaded videos stay in that browser and play only there.
 
 Mind the plan's limits: Supabase's free plan includes 1 GB of file storage and 5 GB of downloads (egress) a month, plus 5 GB served from its cache, and every respondent downloads the whole video. A 35 MB video shown to 200 people is about 7 GB, so for bigger studies or larger files, use a paid plan or put sealed video folders on your own web space (below). Free projects are also paused after a week without activity, so open the builder before data collection starts. See [Supabase's pricing](https://supabase.com/pricing).
@@ -134,6 +137,12 @@ Mind the plan's limits: Supabase's free plan includes 1 GB of file storage and 5
 
 ```bash
 node scripts/seal-video.mjs clip.mp4 out/clip --view wrap --span 180 --fov 90 --title "Captured, bystander"
+```
+
+For a VR headset video in 3D, put the picture on top and its depth map below it in one video (8-bit grey, white = near, e.g. from [Video Depth Anything](https://github.com/DepthAnything/Video-Depth-Anything)), and tell the folder how many rows the depth takes and the distances in metres that white and black stand for:
+
+```bash
+node scripts/seal-video.mjs clip-rgbd.mp4 out/clip-depth --view wrap --span 180 --depth-rows 1024 --near 1.3 --far 3.3
 ```
 
 Upload the folder and use `https://…/clip/video.json#k=<key>` (the key is printed) as the video link. Participants' browsers open it without a password; someone browsing the website only finds sealed files. The key is part of the survey, so data exports and the survey definition in Results leave it out; the survey backup on the dashboard keeps it. Encrypted videos load completely before they play (they start loading when the participant begins the survey), so keep them reasonably small: about 2048 × 2048 px and H.264 suits most phones.
@@ -151,6 +160,7 @@ Upload the folder and use `https://…/clip/video.json#k=<key>` (the key is prin
 Worth knowing before you run a real study:
 
 - **Completion codes.** Codes saved under *Share → Prolific* are only given out after a response is stored, but anyone with the survey link can store a response, even an empty one made by hand. With automatic approval, check your data (attention checks, durations, empty responses) and report or reject in Prolific where needed. Redirect links typed into Settings or skip logic are part of the published survey and visible to anyone who looks (the survey checker warns about Prolific codes there).
+- **Headset codes.** A headset joins with the 5-character code alone, so someone who guessed a code in use (one of about 10 million) could send false reports for it. Check `_vr_device`, `_vr_time` and `_look` for headset videos.
 - **No bot protection or rate limiting.** Anyone with the link can submit, as often as they like, and could forge values. Screen your data (attention checks, durations, duplicate participant IDs).
 - **Balanced assignment counts submitted responses.** When many people start at the same moment, groups can drift apart until those responses arrive. For a large burst of simultaneous participants, plain random assignment may balance as well.
 - **Randomizer branches.** Assignments are recorded by branch name, so don't rename branches during data collection (conditions in your logic follow a rename, but responses already collected keep the old name). A skip rule that jumps to a block inside a randomizer goes to the branch the respondent got. Blocks inside a randomizer shouldn't have display logic of their own (the survey checker warns).
@@ -162,6 +172,7 @@ Worth knowing before you run a real study:
 - No tracking, analytics or third-party requests. Fonts are bundled with the app. The exception is what you add yourself: an image or video from another site, or a YouTube, Vimeo or Google Drive video, loads from there when respondents see it.
 - Responses contain what respondents enter, URL parameters you declare, timing, and the browser's user-agent string. The app doesn't store IP addresses with responses (Supabase, like any host, keeps short-lived request logs).
 - Videos you upload are encrypted in your browser before they're sent, so Supabase only stores sealed files; the key is in the survey's video link.
+- Headset videos record the headset browser's user-agent string and how the head moved while the video played (directions each second, distances in metres), not where the respondent is. Pairings, with their reports, are deleted after a day; the response keeps what it needs.
 - With Supabase you are the controller of the data and Supabase is your processor. Choose an EU region and see Supabase's data processing agreement if you need one for your ethics application.
 - Describe in your consent text what you collect and why.
 
@@ -185,10 +196,12 @@ src/
     lint.ts         the pre-publish survey checker
     templates.ts    starter surveys
     backend/        browser storage and Supabase implementations
+    headset.ts      pairing a survey with a VR headset (codes, states, answers)
+    xr/             the headset player: WebXR session and the dome it draws on
   components/     QuestionView (how respondents see a question), UI kit
-  pages/          Dashboard, Workspace (Build / Flow / Settings / Share / Results), Respond, PreviewWindow
+  pages/          Dashboard, Workspace (Build / Flow / Settings / Share / Results), Respond, PreviewWindow, Headset (?vr)
 supabase/schema.sql   database tables, security rules and functions
-public/config.js      runtime Supabase settings
+public/config.js      runtime Supabase settings and the headset address
 ```
 
 A survey is plain JSON (see `src/lib/types.ts`), so you can download, version and re-import survey definitions.
