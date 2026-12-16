@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { getBackend, readConfig } from '../lib/backend';
-import { headsetAddress, headsetAnswer, type HeadsetPairing, type HeadsetStatus } from '../lib/headset';
+import { headsetAddress, headsetAnswer, headsetChecklist, type HeadsetPairing, type HeadsetStatus } from '../lib/headset';
 import { t } from '../lib/i18n';
 import type { Lang, VideoAnswer, VideoSettings } from '../lib/types';
 import { Button } from './ui';
@@ -63,11 +63,6 @@ function pairingFor(run: HeadsetRun): Promise<HeadsetPairing> {
   }
   return p;
 }
-
-const clock = (sec: number | undefined) => {
-  const s = Math.max(0, Math.floor(sec || 0));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-};
 
 export interface HeadsetHandoffProps {
   questionId: string;
@@ -204,34 +199,10 @@ export function HeadsetHandoff({ questionId, settings, lang, value, onChange, la
     onChange({ ...base, err: `Continued without the headset video (headset: ${status?.joined ? state : 'not connected'})`, vr: { ...base.vr, code: pairing?.code ?? '' } });
   };
 
-  let line: string;
   const r = status?.report ?? {};
-  if (value?.end) line = t(lang, 'hsEnded');
-  else if (value?.err) line = t(lang, 'hsSkipped');
-  else if (problem) line = problem;
-  else if (offline) line = t(lang, 'hsOffline');
-  else if (!status || !status.joined) line = t(lang, 'hsWaiting');
-  else if (status.device && !status.device.xr && status.state !== 'playing') line = t(lang, 'hsNoXr', { address });
-  else
-    switch (status.state) {
-      case 'loading':
-        line = t(lang, 'hsLoading', { pct: Math.floor((r.progress ?? 0) * 10) * 10 });
-        break;
-      case 'ready':
-        line = t(lang, 'hsReady');
-        break;
-      case 'playing':
-        line = t(lang, 'hsPlaying', { now: clock(r.t), total: clock(r.dur) });
-        break;
-      case 'paused':
-        line = t(lang, 'hsPaused');
-        break;
-      case 'failed':
-        line = t(lang, 'hsFailed', { err: r.err ?? '?' });
-        break;
-      default:
-        line = t(lang, 'hsConnected');
-    }
+  const checks = headsetChecklist(status, value, lang, address);
+  const battery = r.check?.battery;
+  const lowBattery = typeof battery === 'number' && battery < 0.15 && r.check?.charging === false && !value?.end;
   const pct = status?.state === 'playing' && r.dur ? Math.min(100, ((r.t ?? 0) / r.dur) * 100) : value?.end ? 100 : 0;
 
   return (
@@ -249,10 +220,25 @@ export function HeadsetHandoff({ questionId, settings, lang, value, onChange, la
           </strong>
         </li>
       </ol>
-      <div className="hs-status" role="status" aria-live="polite">
-        <span className={`hs-dot is-${value?.end ? 'ended' : (status?.state ?? 'waiting')}`} aria-hidden="true" />
-        <span>{line}</span>
-      </div>
+      {value?.err || problem ? (
+        <div className="hs-status" role="status" aria-live="polite">
+          <span className={`hs-dot is-${value?.err ? 'paused' : 'failed'}`} aria-hidden="true" />
+          <span>{value?.err ? t(lang, 'hsSkipped') : problem}</span>
+        </div>
+      ) : (
+        // The experimenter's checklist: what the headset has done, and what it waits for.
+        <ul className="hs-checks" role="status" aria-live="polite">
+          {checks.map((c) => (
+            <li key={c.key} className={`hs-check is-${c.state}`}>
+              <span className="hs-mark" aria-hidden="true" />
+              <span>{c.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {offline && <p className="hs-warn">{t(lang, 'hsOffline')}</p>}
+      {failed && !value?.end && !value?.err && <p className="hs-warn">{t(lang, 'hsFailed', { err: r.err ?? '?' })}</p>}
+      {lowBattery && <p className="hs-warn">{t(lang, 'hsBattery', { pct: Math.round(battery! * 100) })}</p>}
       {(status?.state === 'playing' || value?.end) && (
         <span className="hs-track" aria-hidden="true">
           <span style={{ width: `${pct}%` }} />

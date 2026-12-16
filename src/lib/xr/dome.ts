@@ -126,6 +126,7 @@ export class Dome {
   private gl: WebGL2RenderingContext;
   private dome: { prog: WebGLProgram; vao: WebGLVertexArrayObject; count: number; u: Record<string, WebGLUniformLocation | null> };
   private panel: { prog: WebGLProgram; vao: WebGLVertexArrayObject; u: Record<string, WebGLUniformLocation | null>; tex: WebGLTexture; size: [number, number] | null };
+  private hud: { tex: WebGLTexture; size: [number, number] | null; place: 'center' | 'left' | 'right'; key: string };
   private tex: WebGLTexture;
   private pic: DomePicture = { span: 180, width: 1, height: 1, depth: null };
   private ready = false;
@@ -167,6 +168,7 @@ export class Dome {
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
     gl.bindVertexArray(null);
     this.panel = { prog: pprog, vao: pvao, u: uniforms(gl, pprog, ['u_proj', 'u_view', 'u_model', 'u_size', 'u_tex']), tex: newTexture(gl), size: null };
+    this.hud = { tex: newTexture(gl), size: null, place: 'center', key: '' };
 
     this.tex = newTexture(gl);
   }
@@ -190,39 +192,70 @@ export class Dome {
     this.ready = true;
   }
 
-  /** A message on a panel in front of the viewer, or none. */
+  /** A message on a panel in front of the viewer (fixed in the picture's space), or none. */
   setPanel(lines: string[] | null) {
-    const gl = this.gl;
     if (!lines || !lines.length) {
       this.panel.size = null;
       return;
     }
-    const W = 1024;
-    const H = 160 + 76 * (lines.length - 1);
-    const c = document.createElement('canvas');
-    c.width = W;
-    c.height = H;
-    const g = c.getContext('2d')!;
-    g.fillStyle = 'rgba(18, 22, 28, 0.88)';
-    const r = 36;
-    g.beginPath();
-    g.moveTo(r, 0);
-    g.arcTo(W, 0, W, H, r);
-    g.arcTo(W, H, 0, H, r);
-    g.arcTo(0, H, 0, 0, r);
-    g.arcTo(0, 0, W, 0, r);
-    g.fill();
-    g.fillStyle = '#f4f6f8';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    lines.forEach((line, i) => {
-      g.font = `${i === 0 ? 600 : 400} ${i === 0 ? 52 : 40}px system-ui, -apple-system, "Segoe UI", sans-serif`;
-      g.fillText(line, W / 2, 80 + 76 * i, W - 80);
-    });
-    gl.bindTexture(gl.TEXTURE_2D, this.panel.tex);
+    const c = paintPanel(lines);
+    this.texImage(this.panel.tex, c);
+    this.panel.size = [1.4, (1.4 * c.height) / c.width];
+  }
+
+  /**
+   * A message that stays in view wherever the viewer looks (it moves with the head), or none:
+   * in the middle, with an optional bar for a hold's progress (0..1); or at the left or right
+   * edge with an arrow pointing that way. Repeated calls with the same content cost nothing.
+   */
+  setHud(lines: string[] | null, place: 'center' | 'left' | 'right' = 'center', progress: number | null = null) {
+    const key = lines && lines.length ? JSON.stringify([lines, place, progress === null ? null : Math.round(progress * 20)]) : '';
+    if (key === this.hud.key) return;
+    this.hud.key = key;
+    if (!key) {
+      this.hud.size = null;
+      return;
+    }
+    const c = paintPanel(lines!, { progress, arrow: place === 'center' ? null : place });
+    this.texImage(this.hud.tex, c);
+    const w = place === 'center' ? 1.2 : 0.6;
+    this.hud.size = [w, (w * c.height) / c.width];
+    this.hud.place = place;
+  }
+
+  private texImage(tex: WebGLTexture, c: HTMLCanvasElement) {
+    const gl = this.gl;
+    gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
-    this.panel.size = [1.4, (1.4 * H) / W];
+  }
+
+  /** Draws the head-locked message for one eye; `eye` maps the head's space to that eye's. */
+  drawHud(proj: ArrayLike<number>, eye: ArrayLike<number>) {
+    if (!this.hud.size) return;
+    const place = this.hud.place;
+    const model = place === 'center' ? translate(0, -0.08, -1.6) : translate(place === 'left' ? -0.42 : 0.42, -0.18, -1.5);
+    this.drawQuad(this.hud.tex, this.hud.size, proj, eye, model);
+  }
+
+  private drawQuad(tex: WebGLTexture, size: [number, number], proj: ArrayLike<number>, view: ArrayLike<number>, model: Mat4) {
+    const gl = this.gl;
+    gl.disable(gl.DEPTH_TEST);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(this.panel.prog);
+    const pu = this.panel.u;
+    gl.uniformMatrix4fv(pu.u_proj, false, proj as Float32Array);
+    gl.uniformMatrix4fv(pu.u_view, false, view as Float32Array);
+    gl.uniformMatrix4fv(pu.u_model, false, model);
+    gl.uniform2f(pu.u_size, size[0], size[1]);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1i(pu.u_tex, 0);
+    gl.bindVertexArray(this.panel.vao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.disable(gl.BLEND);
+    gl.bindVertexArray(null);
   }
 
   /**
@@ -259,24 +292,63 @@ export class Dome {
     gl.bindVertexArray(this.dome.vao);
     gl.drawElements(gl.TRIANGLES, this.dome.count, gl.UNSIGNED_INT, 0);
 
-    if (this.panel.size) {
-      gl.disable(gl.DEPTH_TEST);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      gl.useProgram(this.panel.prog);
-      const pu = this.panel.u;
-      gl.uniformMatrix4fv(pu.u_proj, false, proj as Float32Array);
-      gl.uniformMatrix4fv(pu.u_view, false, view as Float32Array);
-      gl.uniformMatrix4fv(pu.u_model, false, translate(0, 0, -2));
-      gl.uniform2f(pu.u_size, this.panel.size[0], this.panel.size[1]);
-      gl.bindTexture(gl.TEXTURE_2D, this.panel.tex);
-      gl.uniform1i(pu.u_tex, 0);
-      gl.bindVertexArray(this.panel.vao);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      gl.disable(gl.BLEND);
-    }
     gl.bindVertexArray(null);
+    if (this.panel.size) this.drawQuad(this.panel.tex, this.panel.size, proj, view, translate(0, 0, -2));
   }
+}
+
+/**
+ * A panel's picture: dark rounded box, the first line bold. Optionally a bar showing a
+ * hold's progress, or an arrow at one side pointing that way.
+ */
+function paintPanel(lines: string[], opts: { progress?: number | null; arrow?: 'left' | 'right' | null } = {}): HTMLCanvasElement {
+  const arrow = opts.arrow ?? null;
+  const bar = typeof opts.progress === 'number';
+  const W = arrow ? 640 : 1024;
+  const H = (arrow ? 130 : 160) + 76 * (lines.length - 1) + (bar ? 56 : 0);
+  const c = document.createElement('canvas');
+  c.width = W;
+  c.height = H;
+  const g = c.getContext('2d')!;
+  g.fillStyle = 'rgba(18, 22, 28, 0.88)';
+  const r = 36;
+  g.beginPath();
+  g.moveTo(r, 0);
+  g.arcTo(W, 0, W, H, r);
+  g.arcTo(W, H, 0, H, r);
+  g.arcTo(0, H, 0, 0, r);
+  g.arcTo(0, 0, W, 0, r);
+  g.fill();
+  g.fillStyle = '#f4f6f8';
+  g.textBaseline = 'middle';
+  const font = (i: number) => `${i === 0 ? 600 : 400} ${i === 0 ? (arrow ? 44 : 52) : 40}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  if (arrow) {
+    // ‹ text   or   text ›
+    g.font = `700 88px system-ui, -apple-system, "Segoe UI", sans-serif`;
+    g.textAlign = 'center';
+    g.fillText(arrow === 'left' ? '‹' : '›', arrow === 'left' ? 60 : W - 60, H / 2 - 6);
+    g.textAlign = arrow === 'left' ? 'left' : 'right';
+    lines.forEach((line, i) => {
+      g.font = font(i);
+      g.fillText(line, arrow === 'left' ? 120 : W - 120, H / 2 + 76 * (i - (lines.length - 1) / 2), W - 160);
+    });
+  } else {
+    g.textAlign = 'center';
+    lines.forEach((line, i) => {
+      g.font = font(i);
+      g.fillText(line, W / 2, 80 + 76 * i, W - 80);
+    });
+  }
+  if (bar) {
+    const y = H - 52;
+    const x0 = 120;
+    const w = W - 240;
+    g.fillStyle = 'rgba(244, 246, 248, 0.22)';
+    g.fillRect(x0, y, w, 12);
+    g.fillStyle = '#7fd1c1';
+    g.fillRect(x0, y, w * Math.max(0, Math.min(1, opts.progress!)), 12);
+  }
+  return c;
 }
 
 function newTexture(gl: WebGL2RenderingContext): WebGLTexture {

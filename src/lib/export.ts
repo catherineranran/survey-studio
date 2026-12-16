@@ -6,6 +6,7 @@ import { toVariable } from './ids';
 import { plainText } from './markdown';
 import { TYPE_INFO } from './questionTypes';
 import type { Choice, Question, Survey, SurveyResponse } from './types';
+import { qc } from './xr/experimenter';
 
 export type ValueMode = 'labels' | 'codes';
 export type CsvDialect = 'standard' | 'excel_de';
@@ -112,6 +113,41 @@ export function questionColumns(q: Question, mode: ValueMode): Column[] {
           { name: `${v}_vr_offset`, label: `${title} (head offset, m)`, type, notes: 'Furthest the head got from where it was when the picture was placed in front of the respondent (on entering VR), in metres', get: (r) => vr(r)?.offset ?? null },
           { name: `${v}_vr_started`, label: `${title} (started in the headset)`, type: 'Text', notes: 'ISO time, the headset’s clock', get: (r) => vr(r)?.started ?? null },
           { name: `${v}_vr_ended`, label: `${title} (ended in the headset)`, type: 'Text', notes: 'ISO time, the headset’s clock', get: (r) => vr(r)?.ended ?? null },
+        );
+        // The virtual experimenter's checks (xr/experimenter.ts).
+        const verdict = (r: SurveyResponse) => {
+          const x = va(r);
+          if (!x || !x.vr) return null;
+          return qc({ dur: x.vr.dur, sec: x.sec, end: x.end, look: x.look, span: q.video?.span ?? 180, fpsLow: x.vr.fpsLow, still: x.vr.still, stand: x.vr.stand, exits: x.vr.exits, sound: x.vr.guide?.sound });
+        };
+        cols.push(
+          { name: `${v}_vr_model`, label: `${title} (headset model)`, type: 'Text', notes: 'Headset as the headset page made it out from its browser, e.g. Meta Quest 3 (best effort; _vr_device has the full user agent)', get: (r) => vr(r)?.model ?? null },
+          { name: `${v}_vr_seat`, label: `${title} (seated check)`, type: 'Text', notes: 'Guided start in VR: ok = eye height at most 1.45 m above the floor (seated) for 1 s; timeout = not confirmed within 15 s; no-floor = the headset didn’t know the floor, so not checked', get: (r) => vr(r)?.guide?.seat ?? null },
+          { name: `${v}_vr_facing`, label: `${title} (facing check)`, type: 'Text', notes: 'Guided start: ok = looked straight ahead and held still for 1.5 s, and the picture was placed there; timeout = placed after 15 s anyway', get: (r) => vr(r)?.guide?.look ?? null },
+          { name: `${v}_vr_sound`, label: `${title} (sound check)`, type: 'Text', notes: 'Guided start: nod = nodded when a recorded voice asked them to (the panel doesn’t say it, so they heard it); select = pressed the trigger or pinched instead; timeout = no answer within 27 s; no-audio = the voice couldn’t play; empty = no check before this video (it had worked before)', get: (r) => vr(r)?.guide?.sound ?? null },
+          { name: `${v}_vr_guide_time`, label: `${title} (guided start, s)`, type, notes: 'Seconds the guided start took', get: (r) => vr(r)?.guide?.sec ?? null },
+          { name: `${v}_vr_height`, label: `${title} (eye height, m)`, type, notes: 'Median eye height above the floor while the video played, in metres (seated about 1.0–1.4, standing above 1.55); empty if the headset didn’t know the floor', get: (r) => vr(r)?.height ?? null },
+          { name: `${v}_vr_standing`, label: `${title} (seconds standing)`, type, notes: 'Seconds with the eye height above 1.55 m while the video played', get: (r) => vr(r)?.stand ?? null },
+          { name: `${v}_vr_fps`, label: `${title} (frames per second)`, type, notes: 'Median frames per second drawn in VR while the video played', get: (r) => vr(r)?.fps ?? null },
+          { name: `${v}_vr_fps_rate`, label: `${title} (headset frame rate)`, type, notes: 'The headset’s display rate in frames per second, as its browser reported it (or the common rate nearest to the fastest seconds)', get: (r) => vr(r)?.fpsRate ?? null },
+          { name: `${v}_vr_stutter`, label: `${title} (share of seconds stuttering)`, type, notes: 'Share of the seconds (0–1) in which fewer than 85% of the headset’s frames were drawn', get: (r) => vr(r)?.fpsLow ?? null },
+          { name: `${v}_vr_stall`, label: `${title} (longest frame gap, ms)`, type, notes: 'Longest gap between two frames while the video played, in milliseconds', get: (r) => vr(r)?.stallMs ?? null },
+          { name: `${v}_vr_held`, label: `${title} (seconds held)`, type, notes: 'Seconds the video was held in VR: headset taken off, its menu opened, or the headset lying still', get: (r) => vr(r)?.held ?? null },
+          { name: `${v}_vr_still`, label: `${title} (seconds held, headset still)`, type, notes: 'Of those, seconds held because the headset lay perfectly still (moved under 1.5 mm and 0.15° for 10 s: not worn)', get: (r) => vr(r)?.still ?? null },
+          { name: `${v}_vr_outside`, label: `${title} (seconds looking outside the picture)`, type, notes: 'Seconds the head pointed more than 10° past the picture’s edge', get: (r) => vr(r)?.outside ?? null },
+          { name: `${v}_vr_cues`, label: `${title} (arrows back to the picture)`, type, notes: 'Times an arrow back to the picture appeared (after 5 s looking outside it)', get: (r) => vr(r)?.cues ?? null },
+          { name: `${v}_vr_in_picture`, label: `${title} (share of seconds looking at the picture)`, type, notes: 'Share of the watched seconds (0–1) in which the head pointed at the picture, up to 10° past its edge (from _look)', get: (r) => verdict(r)?.inPicture ?? null },
+          { name: `${v}_vr_qc`, label: `${title} (experimenter’s verdict)`, type: 'Text', notes: 'ok, or check when a serious flag (not-to-end, looked-away, stutter, headset-still) puts this video’s data in doubt', get: (r) => verdict(r)?.verdict ?? null },
+          {
+            name: `${v}_vr_flags`,
+            label: `${title} (experimenter’s flags)`,
+            type: 'Text',
+            notes: 'Comma-separated. Serious: not-to-end (under 95% watched, or no end), looked-away (under 75% of watched seconds at the picture), stutter (over 10% of seconds below 85% of the frame rate), headset-still (held because it lay still). For information: stood-up (over 10 s standing), left-vr (left VR before the end), no-sound-check (the sound check didn’t confirm sound)',
+            get: (r) => {
+              const x = verdict(r);
+              return x ? x.flags.join(',') : null;
+            },
+          },
         );
       }
       return cols;

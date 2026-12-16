@@ -174,7 +174,37 @@ export interface HeadsetRecord {
   attempts?: number;
   /** Bookkeeping for adding up attempts: the current attempt's start, and the totals before it. */
   run?: string;
-  base?: { sec: number; vrSec: number; exits: number; travel: number };
+  base?: { sec: number; vrSec: number; exits: number; travel: number; held?: number; still?: number; outside?: number; cues?: number; stand?: number };
+  // What the virtual experimenter (xr/experimenter.ts) checked and watched.
+  /** Headset and browser as the headset page made them out (best effort; `ua` is the source). */
+  model?: string;
+  browser?: string;
+  /** The headset's battery (0..1) when last checked. */
+  battery?: number;
+  /** Video length (s). */
+  dur?: number;
+  /** The guided start before the first play: seated, facing the picture, sound heard; how long it took. */
+  guide?: {
+    seat: 'ok' | 'timeout' | 'no-floor' | null;
+    look: 'ok' | 'timeout' | null;
+    sound: 'nod' | 'select' | 'timeout' | 'no-audio' | null;
+    height: number | null;
+    sec: number;
+  };
+  /** Frames per second drawn while the video played (median), the headset's rate, share of seconds below 85 % of it, longest gap between frames (ms). */
+  fps?: number;
+  fpsRate?: number;
+  fpsLow?: number;
+  stallMs?: number;
+  /** Seconds the video was held in VR (headset off, menu, or lying still); of these, lying still. */
+  held?: number;
+  still?: number;
+  /** Seconds looking outside the picture; times the arrow back to it appeared. */
+  outside?: number;
+  cues?: number;
+  /** Median eye height above the floor (m) and seconds standing while the video played (where the floor was known). */
+  height?: number;
+  stand?: number;
 }
 
 /** What a video question records for each respondent. */

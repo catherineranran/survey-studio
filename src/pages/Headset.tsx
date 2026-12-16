@@ -2,10 +2,20 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'rea
 import { Button } from '../components/ui';
 import { getBackend } from '../lib/backend';
 import { isCode, normalizeCode, type HeadsetReport, type HeadsetState, type HeadsetTask } from '../lib/headset';
-import { t } from '../lib/i18n';
+import { t, type StringKey } from '../lib/i18n';
 import type { Lang, VideoSettings } from '../lib/types';
 import { openVideo, type VideoManifest } from '../lib/video';
 import { Dome, mul4, perspective, poseY, rotX, translate, withoutMove, type DomePicture } from '../lib/xr/dome';
+import {
+  VOICE_LINES,
+  identifyHeadset,
+  probeReadiness,
+  readinessIssues,
+  type GuideStep,
+  type HeadsetIdentity,
+  type Readiness,
+  type VoiceLine,
+} from '../lib/xr/experimenter';
 import { HeadsetPlayer, vrSupported, type HeadsetPhase } from '../lib/xr/headsetPlayer';
 
 // The headset page (…/?vr): respondents open it in their VR headset's browser, type the
@@ -19,6 +29,12 @@ import { HeadsetPlayer, vrSupported, type HeadsetPhase } from '../lib/xr/headset
 const POLL_MS = 3000;
 const REPORT_MS = 2000;
 const CODE_KEY = 'survey-studio.vr.code';
+/** The sound check has worked for this code (or for check links): later videos skip it. */
+const soundKey = (code: string | null) => `survey-studio.vr.sound.${code ?? 'direct'}`;
+
+function identify(xr: boolean): HeadsetIdentity {
+  return identifyHeadset(navigator.userAgent, { touchPoints: navigator.maxTouchPoints ?? 0, xr });
+}
 
 function browserLang(): Lang {
   return typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('de') ? 'de' : 'en';
@@ -85,16 +101,48 @@ export function HeadsetPage() {
   const [offline, setOffline] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [preview, setPreview] = useState(false);
+  const [readiness, setReadiness] = useState<Readiness | null>(null);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const playerRef = useRef<HeadsetPlayer | null>(null);
   const pictureRef = useRef<DomePicture | null>(null);
   const seqRef = useRef<number | null>(null);
   const lastReport = useRef(0);
+  const readinessRef = useRef<Readiness | null>(null);
+  /** The guided start's step under way in VR, for the survey page's checklist. */
+  const stepRef = useRef<GuideStep | 'done' | null>(null);
+  const voiceRef = useRef<Partial<Record<VoiceLine, ArrayBuffer>>>({});
 
+  // The experimenter's first look at the browser: VR, WebGL 2, battery.
   useEffect(() => {
-    void vrSupported().then(setXr);
+    void vrSupported().then(async (x) => {
+      setXr(x);
+      const r = await probeReadiness(x);
+      readinessRef.current = r;
+      setReadiness(r);
+    });
   }, []);
+
+  // The recorded voice lines of the guided start, in the survey's language.
+  useEffect(() => {
+    let cancelled = false;
+    const got: Partial<Record<VoiceLine, ArrayBuffer>> = {};
+    void Promise.all(
+      VOICE_LINES.map(async (line) => {
+        try {
+          const res = await fetch(new URL(`xr/voice/${lang}/${line}.m4a`, document.baseURI).href);
+          if (res.ok) got[line] = await res.arrayBuffer();
+        } catch {
+          /* that line stays silent */
+        }
+      }),
+    ).then(() => {
+      if (!cancelled) voiceRef.current = got;
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [lang]);
 
   /* --------------------------------------------------------- reporting */
 
@@ -113,6 +161,9 @@ export function HeadsetPage() {
         r.dur = Math.round(v.duration * 10) / 10;
       }
       if (p) Object.assign(r, p.log);
+      r.step = stepRef.current;
+      r.hold = p?.holdReason ?? null;
+      if (readinessRef.current) r.check = readinessRef.current;
       try {
         const backend = await getBackend();
         const current = await backend.headsetReport(code, seq, state, r);
@@ -132,7 +183,9 @@ export function HeadsetPage() {
   const join = useCallback(
     async (c: string) => {
       const backend = await getBackend();
-      return backend.headsetJoin(c, { ua: navigator.userAgent, xr: !!(await vrSupported()) });
+      const xrOk = !!(await vrSupported());
+      const id = identify(xrOk);
+      return backend.headsetJoin(c, { ua: navigator.userAgent, xr: xrOk, kind: id.kind, model: id.model, browser: id.browser });
     },
     [],
   );
@@ -162,7 +215,7 @@ export function HeadsetPage() {
   };
 
   // While no video plays, ask every few seconds what to play.
-  const busy = phase === 'starting' || phase === 'countdown' || phase === 'playing' || phase === 'held' || phase === 'tap' || phase === 'outro';
+  const busy = phase === 'starting' || phase === 'guide' || phase === 'countdown' || phase === 'playing' || phase === 'held' || phase === 'tap' || phase === 'outro';
   useEffect(() => {
     if (!code || direct || busy) return;
     let cancelled = false;
@@ -264,21 +317,38 @@ export function HeadsetPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [video?.src, video?.span, video?.depth, seq, finishedBefore, attempt]);
 
-  // While it plays, tell the survey where it is.
+  // While it plays (or is held), tell the survey where it is.
   useEffect(() => {
-    if (phase !== 'playing') return;
-    const id = window.setInterval(() => void report('playing', {}, false), REPORT_MS);
+    if (phase !== 'playing' && phase !== 'held') return;
+    const id = window.setInterval(() => void report(phase === 'playing' ? 'playing' : 'paused', {}, false), REPORT_MS);
     return () => clearInterval(id);
   }, [phase, report]);
 
   const onPhase = useCallback(
     (p: HeadsetPhase) => {
       setPhase(p);
+      const wasGuiding = stepRef.current !== null;
+      if (p !== 'guide' && p !== 'countdown' && p !== 'starting') stepRef.current = null;
       if (p === 'playing') void report('playing');
       else if (p === 'paused' || p === 'held') void report('paused');
       else if (p === 'outro' || p === 'done') void report('ended');
+      // Left VR during the guided start: the survey page shows "Enter VR" again (a failure reports itself).
+      else if (p === 'idle' && wasGuiding && !playerRef.current?.hasFailed) void report('ready');
     },
     [report],
+  );
+
+  // Each step of the guided start goes to the survey page's checklist.
+  const onGuide = useCallback(
+    (step: GuideStep | 'done') => {
+      stepRef.current = step;
+      if (step === 'done') {
+        const s = playerRef.current?.log.guide?.sound;
+        if (s === 'nod' || s === 'select') session.set(soundKey(direct ? null : code), '1');
+      }
+      void report('ready');
+    },
+    [report, code, direct],
   );
 
   const enter = () => {
@@ -286,6 +356,8 @@ export function HeadsetPage() {
     const pic = pictureRef.current;
     if (!el || !pic || !video) return;
     try {
+      // The guided start: always seated and facing the picture; the sound check until it has worked once.
+      const steps: GuideStep[] = session.get(soundKey(direct ? null : code)) === '1' ? ['seat', 'look'] : ['seat', 'look', 'sound'];
       if (!playerRef.current)
         playerRef.current = new HeadsetPlayer(
           el,
@@ -296,12 +368,22 @@ export function HeadsetPage() {
             startsHint: t(lang, 'vrStartsHint'),
             tap: t(lang, 'vrTap'),
             ended: [t(lang, 'vrEndedTitle'), t(lang, 'vrEndedHint')],
+            guide: {
+              ready: [t(lang, 'xrReady')],
+              sit: [t(lang, 'xrSitTitle'), t(lang, 'xrSitHint')],
+              look: [t(lang, 'xrLookTitle'), t(lang, 'xrLookHint')],
+              listen: [t(lang, 'xrListen')],
+              noSound: [t(lang, 'xrNoSoundTitle'), t(lang, 'xrNoSoundHint')],
+            },
+            still: [t(lang, 'xrStillTitle'), t(lang, 'xrStillHint')],
+            lookBack: t(lang, 'xrLookBack'),
           },
           onPhase,
           (message) => {
             setLoad({ kind: 'error', message });
             void report('failed', { err: message });
           },
+          { steps, voice: voiceRef.current, onGuide },
         );
       playerRef.current.enter().catch((e) => {
         setLoad({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
@@ -329,7 +411,15 @@ export function HeadsetPage() {
       <main className="vrp-main">
         <h1 className="vrp-title">{t(lang, 'vrTitle')}</h1>
 
-        {xr === false && <p className="vrp-warn">{t(lang, 'vrNoXr')}</p>}
+        {xr === false && <p className="vrp-warn">{t(lang, noXrText(identify(false)))}</p>}
+        {readiness && (
+          <ReadinessNote
+            readiness={readiness}
+            identity={identify(readiness.xr)}
+            size={load.kind === 'ready' && pictureRef.current ? { width: pictureRef.current.width, height: pictureRef.current.height } : undefined}
+            lang={lang}
+          />
+        )}
 
         {!direct && !code && (
           <form
@@ -389,6 +479,8 @@ export function HeadsetPage() {
                 <p className="vrp-error">{t(lang, 'vrError', { err: load.message })}</p>
                 <Button onClick={() => setAttempt((n) => n + 1)}>{t(lang, 'vrRetry')}</Button>
               </>
+            ) : phase === 'guide' ? (
+              <p>{t(lang, 'vrGuide')}</p>
             ) : phase === 'playing' || phase === 'countdown' || phase === 'held' || phase === 'tap' || phase === 'starting' ? (
               <p>{t(lang, 'vrPlaying')}</p>
             ) : (
@@ -422,6 +514,32 @@ export function HeadsetPage() {
         )}
       </main>
     </div>
+  );
+}
+
+/** Why VR doesn't work here, in words for the device at hand. */
+function noXrText(id: HeadsetIdentity): StringKey {
+  if (id.kind === 'computer') return 'vrNoXrComputer';
+  if (id.kind === 'phone') return 'vrNoXrPhone';
+  if (id.kind === 'headset') return 'vrNoXrHeadset';
+  return 'vrNoXr';
+}
+
+/** The experimenter's check of this browser: that VR works (and on what), and what to fix first. */
+function ReadinessNote({ readiness, identity, size, lang }: { readiness: Readiness; identity: HeadsetIdentity; size?: { width: number; height: number }; lang: Lang }) {
+  if (!readiness.xr) return null; // the warning above says what to do
+  const issues = readinessIssues(readiness, size);
+  const via = [identity.model, identity.browser].filter(Boolean).join(' · ');
+  return (
+    <>
+      {issues.includes('no-webgl2') && <p className="vrp-warn">{t(lang, 'vrNoWebgl')}</p>}
+      {issues.includes('texture') && <p className="vrp-warn">{t(lang, 'vrTexture')}</p>}
+      {issues.includes('battery') && <p className="vrp-warn">{t(lang, 'vrBattery', { pct: Math.round((readiness.battery ?? 0) * 100) })}</p>}
+      <p className="vrp-small vrp-ok">
+        ✓ {t(lang, 'vrCheckOk')}
+        {via ? ` ${via}` : ''}
+      </p>
+    </>
   );
 }
 
