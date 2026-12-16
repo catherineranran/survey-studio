@@ -9,7 +9,9 @@
 // schema.sql; the local backend keeps pairings in localStorage (headset page and survey in
 // the same browser, for testing).
 
+import { t } from './i18n';
 import type { HeadsetRecord, Lang, VideoAnswer, VideoSettings } from './types';
+import type { DeviceKind, GuideResult, GuideStep, Readiness } from './xr/experimenter';
 
 export type HeadsetState = 'waiting' | 'loading' | 'ready' | 'playing' | 'paused' | 'ended' | 'failed';
 export const HEADSET_STATES: HeadsetState[] = ['waiting', 'loading', 'ready', 'playing', 'paused', 'ended', 'failed'];
@@ -20,6 +22,10 @@ export interface HeadsetDevice {
   ua: string;
   /** The browser can show VR. */
   xr: boolean;
+  /** What the headset page made of the browser (experimenter.ts identifyHeadset; best effort). */
+  kind?: DeviceKind;
+  model?: string | null;
+  browser?: string | null;
 }
 
 /** What the headset reports about the current video. */
@@ -39,6 +45,25 @@ export interface HeadsetReport {
   ended?: string;
   depth?: boolean;
   err?: string;
+  // The virtual experimenter (xr/experimenter.ts, xr/headsetPlayer.ts)
+  /** The guided start's step under way in the headset; null or absent when none. */
+  step?: GuideStep | 'done' | null;
+  /** Why the video is held: headset off or showing its menu, or lying still. */
+  hold?: 'hidden' | 'still' | null;
+  /** How the guided start before the first play went. */
+  guide?: GuideResult;
+  fps?: number | null;
+  fpsRate?: number | null;
+  fpsLow?: number | null;
+  stallMs?: number | null;
+  held?: number;
+  still?: number;
+  outside?: number;
+  cues?: number;
+  height?: number | null;
+  stand?: number | null;
+  /** The headset page's check of the browser (VR, WebGL 2, battery). */
+  check?: Readiness;
 }
 
 /** The survey page's view of a pairing. */
@@ -103,6 +128,60 @@ const round1 = (x: number) => Math.round(x * 10) / 10;
 const round2 = (x: number) => Math.round(x * 100) / 100;
 const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
 
+export type CheckState = 'done' | 'active' | 'pending' | 'warn' | 'error';
+export interface HeadsetCheck {
+  key: 'connect' | 'load' | 'setup' | 'watch';
+  state: CheckState;
+  text: string;
+}
+
+const clock = (sec: number | undefined) => {
+  const s = Math.max(0, Math.floor(sec || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+/**
+ * The survey page's checklist while a headset video is on, as an experimenter would follow
+ * it: headset connected, video loaded, set up in the headset (the guided start), watched to
+ * the end. Each is done, under way, waiting, or needs the respondent ('warn', 'error').
+ */
+export function headsetChecklist(st: HeadsetStatus | null, value: VideoAnswer | undefined, lang: Lang, address: string): HeadsetCheck[] {
+  const r = st?.report ?? {};
+  const state = st?.state;
+  const ended = !!value?.end;
+  const noXr = !ended && !!st?.joined && !!st.device && !st.device.xr && state !== 'playing';
+  const via = [st?.device?.model, st?.device?.browser].filter(Boolean).join(' · ');
+  const started = ended || (value?.sec ?? 0) > 0 || state === 'playing' || state === 'paused' || state === 'ended' || !!r.started;
+  const loaded = started || state === 'ready';
+  const stepText = (s: HeadsetReport['step']) =>
+    s === 'seat' ? t(lang, 'hsCkSeat') : s === 'look' ? t(lang, 'hsCkLook') : s === 'sound' ? t(lang, 'hsCkSound') : t(lang, 'hsCkStarting');
+
+  const connect: HeadsetCheck =
+    !st?.joined && !ended
+      ? { key: 'connect', state: 'active', text: t(lang, 'hsWaiting') }
+      : noXr
+        ? { key: 'connect', state: 'error', text: t(lang, 'hsNoXr', { address }) }
+        : { key: 'connect', state: 'done', text: via ? `${t(lang, 'hsCkConnected')}: ${via}` : t(lang, 'hsCkConnected') };
+
+  let load: HeadsetCheck = { key: 'load', state: 'pending', text: t(lang, 'hsCkLoaded') };
+  if (loaded) load = { ...load, state: 'done' };
+  else if (state === 'loading' && !noXr) load = { ...load, state: 'active', text: t(lang, 'hsLoading', { pct: Math.floor((r.progress ?? 0) * 10) * 10 }) };
+  else if (state === 'failed') load = { ...load, state: 'error' };
+
+  let setup: HeadsetCheck = { key: 'setup', state: 'pending', text: t(lang, 'hsCkSettled') };
+  if (started) setup = { ...setup, state: 'done' };
+  else if (r.step) setup = { ...setup, state: 'active', text: stepText(r.step) };
+  else if (state === 'ready' && !noXr) setup = { ...setup, state: 'active', text: t(lang, 'hsReady') };
+
+  let watch: HeadsetCheck = { key: 'watch', state: 'pending', text: t(lang, 'hsCkWatched') };
+  if (ended) watch = { ...watch, state: 'done' };
+  else if (state === 'playing') watch = { ...watch, state: 'active', text: t(lang, 'hsPlaying', { now: clock(r.t), total: clock(r.dur) }) };
+  else if (started && r.step) watch = { ...watch, state: 'active', text: stepText(r.step) }; // back in VR after a pause
+  else if (started) watch = { ...watch, state: 'warn', text: r.hold === 'still' ? t(lang, 'hsHeldStill') : r.hold === 'hidden' ? t(lang, 'hsHeldOff') : t(lang, 'hsPaused') };
+
+  return [connect, load, setup, watch];
+}
+
 /** Where they looked: the newest direction for each second, earlier attempts where it has none. */
 function mergeLook(prev: VideoAnswer['look'], cur: unknown[]): NonNullable<VideoAnswer['look']> {
   const n = Math.max(prev?.length ?? 0, cur.length);
@@ -127,14 +206,30 @@ export function headsetAnswer(code: string, st: HeadsetStatus | null, prev?: Vid
   if (st?.device) {
     vr.ua = st.device.ua.slice(0, 300);
     vr.xr = st.device.xr;
+    if (st.device.model) vr.model = String(st.device.model).slice(0, 80);
+    if (st.device.browser) vr.browser = String(st.device.browser).slice(0, 80);
   }
   if (typeof r.depth === 'boolean') vr.depth = r.depth;
+  if (typeof r.dur === 'number' && r.dur > 0) vr.dur = r.dur;
+  if (typeof r.check?.battery === 'number') vr.battery = r.check.battery;
+  // The guided start before the first play counts (re-entering VR only repeats a step).
+  if (r.guide && !vr.guide) vr.guide = { ...r.guide };
   let sec = prev?.sec ?? 0;
   let look = prev?.look;
   if (typeof r.started === 'string' && r.started) {
     if (r.started !== vr.run) {
       // A new attempt: what was recorded so far becomes its base.
-      vr.base = { sec, vrSec: vr.vrSec ?? 0, exits: vr.exits ?? 0, travel: vr.travel ?? 0 };
+      vr.base = {
+        sec,
+        vrSec: vr.vrSec ?? 0,
+        exits: vr.exits ?? 0,
+        travel: vr.travel ?? 0,
+        held: vr.held ?? 0,
+        still: vr.still ?? 0,
+        outside: vr.outside ?? 0,
+        cues: vr.cues ?? 0,
+        stand: vr.stand ?? 0,
+      };
       vr.run = r.started;
       vr.attempts = (vr.attempts ?? 0) + 1;
       vr.started ??= r.started;
@@ -146,6 +241,20 @@ export function headsetAnswer(code: string, st: HeadsetStatus | null, prev?: Vid
     vr.travel = round2(b.travel + num(r.travel));
     if (typeof r.offset === 'number') vr.offset = Math.max(vr.offset ?? 0, r.offset);
     if (Array.isArray(r.look)) look = mergeLook(prev?.look, r.look);
+    // What the experimenter watched: holds, looking away and standing add up over attempts;
+    // frame rate and eye height are the current attempt's.
+    vr.held = round1((b.held ?? 0) + num(r.held));
+    vr.still = round1((b.still ?? 0) + num(r.still));
+    vr.outside = round1((b.outside ?? 0) + num(r.outside));
+    vr.cues = (b.cues ?? 0) + num(r.cues);
+    if (typeof r.stand === 'number') vr.stand = round1((b.stand ?? 0) + r.stand);
+    if (typeof r.height === 'number') vr.height = r.height;
+    if (typeof r.fps === 'number') {
+      vr.fps = r.fps;
+      if (typeof r.fpsRate === 'number') vr.fpsRate = r.fpsRate;
+      if (typeof r.fpsLow === 'number') vr.fpsLow = r.fpsLow;
+      if (typeof r.stallMs === 'number') vr.stallMs = r.stallMs;
+    }
   }
   if (r.ended) vr.ended = r.ended;
   if (!sec && !ended && !prev?.err && !st?.joined) return prev;

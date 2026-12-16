@@ -5519,6 +5519,93 @@ body.vp-filled {
   font-size: calc(15px * var(--rs, 1));
 }
 
+/* The experimenter's checklist: done (tick), under way (pulsing), waiting (hollow),
+   needs the respondent (amber), failed (red). */
+.hs-checks {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hs-check {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  color: var(--ink-2);
+}
+
+.hs-check.is-active,
+.hs-check.is-warn,
+.hs-check.is-error {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.hs-check.is-pending {
+  color: var(--ink-3);
+}
+
+.hs-mark {
+  flex: none;
+  position: relative;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--ink-3);
+  border-radius: 50%;
+  transform: translateY(2px);
+}
+
+.hs-check.is-done .hs-mark,
+.hs-check.is-active .hs-mark {
+  background: var(--form);
+  border-color: var(--form);
+}
+
+.hs-check.is-done .hs-mark::after {
+  content: '';
+  position: absolute;
+  left: 3.5px;
+  top: 0.5px;
+  width: 4px;
+  height: 7px;
+  border: solid var(--paper);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+.hs-check.is-active .hs-mark {
+  animation: hs-pulse 1.4s ease-in-out infinite;
+}
+
+.hs-check.is-warn .hs-mark {
+  background: var(--logic);
+  border-color: var(--logic);
+}
+
+.hs-check.is-error .hs-mark {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hs-mark {
+    animation: none !important;
+  }
+}
+
+.hs-warn {
+  padding: 8px 12px;
+  font-size: calc(15px * var(--rs, 1));
+  background: var(--form-tint);
+  border-radius: var(--r-s);
+}
+
+.vrp-ok {
+  color: var(--ink-2);
+}
+
 /* The headset page (…/?vr), read in a VR headset's browser: large and plain. */
 
 .vrp {

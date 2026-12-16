@@ -3,7 +3,7 @@ import { createLocalBackend } from './backend/local';
 import { BackendError } from './backend/types';
 import { buildColumns } from './export';
 import { lintSurvey } from './lint';
-import { CODE_ALPHABET, headsetAnswer, isCode, newCode, normalizeCode, type HeadsetStatus } from './headset';
+import { CODE_ALPHABET, headsetAnswer, headsetChecklist, isCode, newCode, normalizeCode, type HeadsetStatus } from './headset';
 import { createQuestion } from './questionTypes';
 import { blankSurvey } from './templates';
 import type { Survey, SurveyResponse, VideoSettings } from './types';
@@ -132,6 +132,51 @@ describe('the answer from the headset', () => {
     expect(a.sec).toBe(45);
     expect(a.vr).toMatchObject({ attempts: 2, started: 'run1', vrSec: 47, exits: 1, travel: 0.4, offset: 0.3 });
     expect(a.look).toEqual([[9, 9], [2, 2], [3, 3]]);
+  });
+
+  it('records the experimenter’s checks: the first guided start, holds over attempts, the latest frame rate', () => {
+    const dev = { ua: 'OculusBrowser Quest 3', xr: true, kind: 'headset' as const, model: 'Meta Quest 3', browser: 'Meta Quest Browser 41' };
+    const guide = { seat: 'ok' as const, look: 'ok' as const, sound: 'nod' as const, height: 1.21, sec: 7.5 };
+    const check = { xr: true, webgl2: true, maxTexture: 8192, battery: 0.64, charging: false };
+    let a = headsetAnswer('KMPXQ', status({ joined: true, state: 'ready', device: dev, report: { step: 'done', guide, dur: 95, check } }))!;
+    expect(a.vr).toMatchObject({ model: 'Meta Quest 3', browser: 'Meta Quest Browser 41', guide, dur: 95, battery: 0.64 });
+    const playing = (report: object) => status({ joined: true, state: 'playing', device: dev, report });
+    a = headsetAnswer('KMPXQ', playing({ sec: 30, started: 'run1', guide, held: 4, still: 0, outside: 2.5, cues: 0, stand: 0, height: 1.2, fps: 71.8, fpsRate: 72, fpsLow: 0.02, stallMs: 40 }), a)!;
+    // Reloaded: the second attempt's shorter guided start doesn't replace the first.
+    a = headsetAnswer(
+      'KMPXQ',
+      playing({ sec: 10, started: 'run2', guide: { ...guide, sound: null, sec: 2 }, held: 1, still: 12, outside: 6, cues: 1, stand: 3, height: 1.6, fps: 60, fpsRate: 72, fpsLow: 0.3, stallMs: 120 }),
+      a,
+    )!;
+    expect(a.vr).toMatchObject({ guide, held: 5, still: 12, outside: 8.5, cues: 1, stand: 3, height: 1.6, fps: 60, fpsRate: 72, fpsLow: 0.3, stallMs: 120, attempts: 2 });
+  });
+});
+
+describe('the survey page’s checklist', () => {
+  const dev = { ua: 'OculusBrowser Quest 3', xr: true, model: 'Meta Quest 3', browser: 'Meta Quest Browser 41' };
+  const st = (over: Partial<HeadsetStatus>): HeadsetStatus => ({ seq: 1, question: 'q', state: 'waiting', report: {}, joined: true, device: dev, seen: 0, ...over });
+  const states = (s: HeadsetStatus | null, value?: { sec: number; end: boolean }) => headsetChecklist(s, value, 'en', 'ranranli.net/vr').map((c) => `${c.key}:${c.state}`);
+
+  it('follows the headset from the code to the end', () => {
+    expect(states(null)).toEqual(['connect:active', 'load:pending', 'setup:pending', 'watch:pending']);
+    expect(states(st({ state: 'loading', report: { progress: 0.4 } }))).toEqual(['connect:done', 'load:active', 'setup:pending', 'watch:pending']);
+    expect(states(st({ state: 'ready' }))).toEqual(['connect:done', 'load:done', 'setup:active', 'watch:pending']);
+    expect(headsetChecklist(st({ state: 'ready', report: { step: 'seat' } }), undefined, 'en', '…')[2]).toEqual({ key: 'setup', state: 'active', text: 'In the headset: please sit down …' });
+    expect(headsetChecklist(st({ state: 'ready', report: { step: 'sound' } }), undefined, 'en', '…')[2].text).toBe('In the headset: a short sound check …');
+    expect(states(st({ state: 'playing', report: { t: 30, dur: 95, started: 'a' } }))).toEqual(['connect:done', 'load:done', 'setup:done', 'watch:active']);
+    expect(states(st({ state: 'ended' }), { sec: 95, end: true })).toEqual(['connect:done', 'load:done', 'setup:done', 'watch:done']);
+  });
+
+  it('names the headset, and says what to do when something is wrong', () => {
+    expect(headsetChecklist(st({ state: 'ready' }), undefined, 'en', '…')[0].text).toBe('Headset connected: Meta Quest 3 · Meta Quest Browser 41');
+    const noXr = headsetChecklist(st({ device: { ua: 'Chrome', xr: false } }), undefined, 'en', 'ranranli.net/vr');
+    expect(noXr[0].state).toBe('error');
+    expect(noXr[0].text).toContain('ranranli.net/vr');
+    const still = headsetChecklist(st({ state: 'paused', report: { started: 'a', hold: 'still' } }), undefined, 'en', '…');
+    expect(still[3]).toMatchObject({ state: 'warn', text: expect.stringContaining('lying still') });
+    expect(headsetChecklist(st({ state: 'paused', report: { started: 'a', hold: 'hidden' } }), undefined, 'en', '…')[3].text).toContain('headset is off');
+    // Back in VR after a pause: the step under way shows on the last line.
+    expect(headsetChecklist(st({ state: 'ready', report: { started: 'a', step: 'look' } }), { sec: 40, end: false }, 'en', '…')[3]).toMatchObject({ state: 'active', text: 'In the headset: look straight ahead …' });
   });
 });
 
@@ -283,6 +328,52 @@ describe('export', () => {
       [`${q.variable}_vr_time`]: 96,
       [`${q.variable}_vr_exits`]: 0,
       [`${q.variable}_vr_attempts`]: null,
+    });
+  });
+
+  it('adds the experimenter’s checks and verdict', () => {
+    const { survey, qid } = headsetSurvey();
+    const q = survey.blocks[0].questions.find((x) => x.id === qid)!;
+    const look = Array.from({ length: 95 }, (_, i) => (i < 40 ? [150, 0] : [5, 0]));
+    const vr = {
+      code: 'KMPXQ',
+      model: 'Meta Quest 3',
+      dur: 95,
+      guide: { seat: 'ok', look: 'ok', sound: 'nod', height: 1.2, sec: 7.5 },
+      fps: 71.9,
+      fpsRate: 72,
+      fpsLow: 0.01,
+      stallMs: 35,
+      held: 0,
+      still: 0,
+      outside: 40,
+      cues: 2,
+      height: 1.18,
+      stand: 0,
+      exits: 0,
+    };
+    const r = { id: 'r1', surveyId: 's1', createdAt: '2026-12-16T10:00:00.000Z', answers: { [qid]: { sec: 95, end: true, look, vr } }, otherText: {}, embedded: {}, meta: {} } as unknown as SurveyResponse;
+    const cols = buildColumns(survey, { values: 'codes', includePreview: false, includeTimings: false }).filter((c) => c.name.startsWith(q.variable));
+    const row = Object.fromEntries(cols.map((c) => [c.name, c.get(r)]));
+    expect(row).toMatchObject({
+      [`${q.variable}_vr_model`]: 'Meta Quest 3',
+      [`${q.variable}_vr_seat`]: 'ok',
+      [`${q.variable}_vr_facing`]: 'ok',
+      [`${q.variable}_vr_sound`]: 'nod',
+      [`${q.variable}_vr_guide_time`]: 7.5,
+      [`${q.variable}_vr_height`]: 1.18,
+      [`${q.variable}_vr_standing`]: 0,
+      [`${q.variable}_vr_fps`]: 71.9,
+      [`${q.variable}_vr_fps_rate`]: 72,
+      [`${q.variable}_vr_stutter`]: 0.01,
+      [`${q.variable}_vr_stall`]: 35,
+      [`${q.variable}_vr_held`]: 0,
+      [`${q.variable}_vr_still`]: 0,
+      [`${q.variable}_vr_outside`]: 40,
+      [`${q.variable}_vr_cues`]: 2,
+      [`${q.variable}_vr_in_picture`]: 0.58,
+      [`${q.variable}_vr_qc`]: 'check',
+      [`${q.variable}_vr_flags`]: 'looked-away',
     });
   });
 });
