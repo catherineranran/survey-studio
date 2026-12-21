@@ -3,7 +3,19 @@ import { createLocalBackend } from './backend/local';
 import { BackendError } from './backend/types';
 import { buildColumns } from './export';
 import { lintSurvey } from './lint';
-import { CODE_ALPHABET, headsetAnswer, headsetChecklist, isCode, newCode, normalizeCode, type HeadsetStatus } from './headset';
+import {
+  CODE_ALPHABET,
+  findHeadsetRun,
+  headsetAnswer,
+  headsetChecklist,
+  isCode,
+  newCode,
+  newNumber,
+  normalizeCode,
+  normalizeWord,
+  type HeadsetRunRow,
+  type HeadsetStatus,
+} from './headset';
 import { createQuestion } from './questionTypes';
 import { blankSurvey } from './templates';
 import type { Survey, SurveyResponse, VideoSettings } from './types';
@@ -73,6 +85,58 @@ describe('codes', () => {
     expect(isCode('KMPXQ')).toBe(true);
     expect(isCode('KMPX')).toBe(false);
     expect(isCode('KMPX0')).toBe(false);
+  });
+});
+
+describe('code words', () => {
+  const now = 1_000_000_000;
+  const run = (code: string, number: number, over: Partial<HeadsetRunRow> = {}): HeadsetRunRow => ({ code, number, word: 'test', state: 'waiting', pageSeenAt: now - 2000, ...over });
+  const find = (rows: HeadsetRunRow[], typed: string, opts = {}) => findHeadsetRun(rows, typed, opts, now);
+  const A = run('AAAAA', 27);
+  const B = run('CCCCC', 64);
+
+  it('are compared without capitals, spaces or signs', () => {
+    expect(normalizeWord(' Te-st 1')).toBe('test1');
+    expect(find([A], 'TEST ')).toEqual({ code: 'AAAAA' });
+    expect(find([A], 'real')).toBeNull();
+    expect(find([A], '')).toBeNull();
+    // A pairing's own random code still works.
+    expect(find([A, B], 'ccccc')).toEqual({ code: 'CCCCC' });
+  });
+
+  it('find the only run waiting; with several, the respondent picks the number on their screen', () => {
+    expect(find([A], 'test')).toEqual({ code: 'AAAAA' });
+    expect(find([B, A], 'test')).toEqual({ numbers: [27, 64] });
+    expect(find([B, A], 'test', { number: 64 })).toEqual({ code: 'CCCCC' });
+    expect(find([B, A], 'test', { number: 11 })).toEqual({ numbers: [27, 64] });
+    // Runs that are through with the video, or whose page closed half an hour ago, don't count.
+    expect(find([{ ...A, state: 'ended' }, B], 'test')).toEqual({ code: 'CCCCC' });
+    expect(find([{ ...A, pageSeenAt: now - 31 * 60_000 }, B], 'test')).toEqual({ code: 'CCCCC' });
+    expect(find([{ ...A, pageSeenAt: null }, B], 'test')).toEqual({ code: 'CCCCC' });
+  });
+
+  it('find the run the headset joined before without asking', () => {
+    const real = { ...A, word: 'real' };
+    const other = { ...B, word: 'real' };
+    expect(find([real, other], 'real', { known: 'AAAAA' })).toEqual({ code: 'AAAAA' });
+    // Unless its page isn't open just now: then it might be someone else's turn.
+    expect(find([{ ...real, pageSeenAt: now - 60_000 }, other], 'real', { known: 'AAAAA' })).toEqual({ numbers: [27, 64] });
+  });
+
+  it('ask when the headset was in another run minutes ago (an old word typed again)', () => {
+    const mine = { ...A, word: 'real' }; // my survey is at the scenario; someone else is at the test
+    expect(find([mine, B], 'test', { known: 'AAAAA' })).toEqual({ numbers: [64] });
+    // A lab headset passed on to the next participant joins theirs.
+    expect(find([{ ...mine, state: 'ended', pageSeenAt: now - 11 * 60_000 }, B], 'test', { known: 'AAAAA' })).toEqual({ code: 'CCCCC' });
+  });
+
+  it('come with numbers no other run has', () => {
+    const taken: number[] = [];
+    for (let i = 0; i < 95; i++) taken.push(newNumber(taken)!);
+    expect(new Set(taken).size).toBe(95);
+    expect(taken.slice(0, 90).every((n) => n >= 10 && n <= 99)).toBe(true);
+    expect(taken.slice(90).every((n) => n >= 100 && n <= 999)).toBe(true);
+    expect(newNumber(Array.from({ length: 990 }, (_, i) => i + 10))).toBeNull();
   });
 });
 
@@ -167,6 +231,12 @@ describe('the survey page’s checklist', () => {
     expect(states(st({ state: 'ended' }), { sec: 95, end: true })).toEqual(['connect:done', 'load:done', 'setup:done', 'watch:done']);
   });
 
+  it('waits for the word of a video that has one, although the headset connected for an earlier video', () => {
+    const at = (s: HeadsetStatus) => headsetChecklist(s, undefined, 'en', '…', 'real').map((c) => `${c.key}:${c.state}`);
+    expect(at(st({ state: 'waiting' }))).toEqual(['connect:active', 'load:pending', 'setup:pending', 'watch:pending']);
+    expect(at(st({ state: 'loading', report: { progress: 0 } }))).toEqual(['connect:done', 'load:active', 'setup:pending', 'watch:pending']);
+  });
+
   it('names the headset, and says what to do when something is wrong', () => {
     expect(headsetChecklist(st({ state: 'ready' }), undefined, 'en', '…')[0].text).toBe('Headset connected: Meta Quest 3 · Meta Quest Browser 41');
     const noXr = headsetChecklist(st({ device: { ua: 'Chrome', xr: false } }), undefined, 'en', 'ranranli.net/vr');
@@ -237,6 +307,59 @@ describe('pairings in the browser (local backend)', () => {
     // Someone without the secret can't read or change it.
     expect(await backend.headsetStatus({ code: pairing.code, secret: 'nope' })).toBeNull();
     expect(await codeOf(backend.headsetAssign({ code: pairing.code, secret: 'nope' }, qid))).toBe('not_found');
+  });
+
+  it('code words lead each headset to its own respondent’s video, branch by branch', async () => {
+    const backend = createLocalBackend();
+    const survey = blankSurvey('s1', 'VR');
+    const add = (code: string, src: string, headsetTest?: boolean) => {
+      const q = createQuestion('video', survey);
+      q.video = { ...VIDEO, src, code, headsetTest };
+      survey.blocks[0].questions.push(q);
+      return q.id;
+    };
+    const test = add('test', 'https://example.org/test/video.json#k=t', true);
+    const captured = add('real', 'https://example.org/captured/video.json#k=c');
+    const generated = add('session', 'https://example.org/generated/video.json#k=g');
+    await backend.createSurvey(survey);
+    await backend.publish('s1', survey, 'open');
+    const quest = { ua: 'Quest', xr: true };
+    const srcOf = async (code: string) => (await backend.headsetJoin(code, quest))?.video?.src;
+
+    // Two people at the headset test at the same time.
+    const p1 = await backend.headsetOpen('s1', false);
+    const p2 = await backend.headsetOpen('s1', false);
+    expect(p1.number).not.toBe(p2.number);
+    expect(await backend.headsetFind('test')).toBeNull(); // neither is on the test page yet
+    await backend.headsetAssign(p1, test);
+    expect(await backend.headsetFind('test')).toEqual({ code: p1.code });
+    await backend.headsetAssign(p2, test);
+    expect(await backend.headsetFind('Test')).toEqual({ numbers: [p1.number!, p2.number!].sort((a, b) => a - b) });
+    expect(await backend.headsetFind('test', { number: p2.number })).toEqual({ code: p2.code });
+    await backend.headsetReport(p1.code, 1, 'ended', { sec: 10 });
+    await backend.headsetReport(p2.code, 1, 'ended', { sec: 10 });
+
+    // Later, the scenario: each branch has its word, and each headset finds its own run again.
+    await backend.headsetAssign(p1, captured);
+    await backend.headsetAssign(p2, generated);
+    expect(await backend.headsetFind('real', { known: p1.code })).toEqual({ code: p1.code });
+    expect(await backend.headsetFind('session', { known: p2.code })).toEqual({ code: p2.code });
+    expect(await srcOf(p1.code)).toContain('/captured/');
+    expect(await srcOf(p2.code)).toContain('/generated/');
+  });
+
+  it('a new preview takes over from the survey’s earlier ones', async () => {
+    const backend = createLocalBackend();
+    const { survey, qid } = headsetSurvey();
+    await backend.createSurvey(survey);
+    const v = { ...VIDEO, code: 'test' };
+    const old = await backend.headsetOpen('s1', true);
+    await backend.headsetAssign(old, qid, v);
+    const fresh = await backend.headsetOpen('s1', true);
+    await backend.headsetAssign(fresh, qid, v);
+    expect(await backend.headsetFind('test', { known: old.code })).toEqual({ code: fresh.code });
+    await backend.headsetStatus(old); // the earlier preview's page is still open after all
+    expect(await backend.headsetFind('test')).toMatchObject({ numbers: expect.any(Array) });
   });
 
   it('takes respondents’ videos from the published survey only', async () => {

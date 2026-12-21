@@ -1,6 +1,7 @@
 import { useContext, useEffect, useId, useRef, useState } from 'react';
 import { Button, Field, NumberInput, Toggle } from '../../components/ui';
 import { useBackend } from '../../lib/backend/context';
+import { WORD_MAX, normalizeWord } from '../../lib/headset';
 import type { Question, Survey, VideoSettings } from '../../lib/types';
 import { fetchManifest, keyMatches, parseVideoLink } from '../../lib/video';
 import { VIDEO_DEFAULTS, isVideoFile, probeVideo } from '../../lib/videoUpload';
@@ -175,6 +176,32 @@ export function VideoEditor({ survey, q, change }: { survey: Survey; q: Question
       </Field>
       {headset && (
         <>
+          <Field
+            label="Code to type in the headset"
+            htmlFor={`${id}-code`}
+            hint={
+              v.code
+                ? 'The same word for everyone. If several people are waiting with it at the same moment, the headset also asks for the number their survey page shows, so it always plays the right person’s video. Respondents see the word, so don’t let it hint at their condition.'
+                : 'A simple word such as “test”, or empty for a random code per respondent.'
+            }
+          >
+            <input
+              id={`${id}-code`}
+              className="input mono"
+              value={v.code ?? ''}
+              maxLength={WORD_MAX}
+              placeholder="random"
+              spellCheck={false}
+              autoComplete="off"
+              onChange={(e) => set({ code: normalizeWord(e.target.value) || undefined }, 'code')}
+            />
+          </Field>
+          <Toggle
+            label="This video tests the headset"
+            hint="At its end, the headset says (as text and voice) to go back to the computer and answer some questions first, and that the survey will guide them to the immersive scenario later. Off: it asks them to continue on the computer."
+            checked={!!v.headsetTest}
+            onChange={(on) => set({ headsetTest: on || undefined })}
+          />
           <Field label="Picture reaches around (°)" htmlFor={`${id}-hspan`} hint="180 for VR180 footage: the picture then covers the front half around the viewer.">
             <NumberInput id={`${id}-hspan`} value={v.span} min={60} max={360} onChange={(n) => n !== null && set({ span: Math.max(60, Math.min(360, n)) }, 'span')} />
           </Field>

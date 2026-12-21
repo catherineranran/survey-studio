@@ -308,8 +308,8 @@ export class FrameMeter {
 
 export type GuideStep = 'seat' | 'look' | 'sound';
 /** Fixed voice recordings (public/xr/voice/<lang>/<line>.m4a). */
-export type VoiceLine = 'sit' | 'look' | 'nod' | 'start' | 'still' | 'end';
-export const VOICE_LINES: VoiceLine[] = ['sit', 'look', 'nod', 'start', 'still', 'end'];
+export type VoiceLine = 'sit' | 'look' | 'nod' | 'start' | 'still' | 'end' | 'testEnd';
+export const VOICE_LINES: VoiceLine[] = ['sit', 'look', 'nod', 'start', 'still', 'end', 'testEnd'];
 /** Which text the panel in VR shows; the page supplies the words. */
 export type GuidePanel = 'ready' | 'sit' | 'look' | 'listen' | 'noSound';
 

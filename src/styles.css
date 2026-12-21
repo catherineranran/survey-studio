@@ -5418,26 +5418,41 @@ body.vp-filled {
 
 .hs-steps {
   display: grid;
-  gap: 6px;
+  gap: 14px;
   margin: 0;
   padding-left: 1.4em;
 }
 
-.hs-address,
-.hs-code {
-  font-family: var(--mono);
-  font-weight: 700;
+/* The address and the code: large enough to read, and keep in mind, before the headset goes on. */
+.hs-big {
+  display: block;
+  margin-top: 8px;
+  padding: 12px 16px;
+  font-size: calc(clamp(26px, 7vw, 44px) * var(--rs, 1));
+  font-weight: 750;
+  line-height: 1.2;
+  text-align: center;
   color: var(--form-strong);
+  background: var(--form-tint);
+  border: 2.5px solid var(--form);
+  border-radius: var(--r-m);
   overflow-wrap: anywhere;
 }
 
 .hs-code {
-  display: inline-block;
-  padding: 2px 10px;
-  font-size: calc(24px * var(--rs, 1));
+  letter-spacing: 0.04em;
+}
+
+.hs-code.is-random {
+  font-family: var(--mono);
   letter-spacing: 0.18em;
-  background: var(--form-tint);
-  border-radius: var(--r-s);
+}
+
+.hs-number {
+  display: block;
+  margin-top: 6px;
+  font-size: calc(14.5px * var(--rs, 1));
+  color: var(--ink-2);
 }
 
 .hs-status {
@@ -5655,13 +5670,12 @@ body.vp-filled {
 }
 
 .vrp-code {
-  width: 8ch;
+  width: 11ch;
   padding: 10px 14px;
   font-family: var(--mono);
   font-size: 34px;
   font-weight: 700;
-  letter-spacing: 0.2em;
-  text-transform: uppercase;
+  letter-spacing: 0.06em;
   color: var(--ink);
   background: var(--paper);
   border: 2px solid var(--line);
@@ -5677,6 +5691,24 @@ body.vp-filled {
   font-size: 22px;
   min-height: 56px;
   padding-inline: 26px;
+}
+
+/* The numbers to pick one's own from: large targets for a controller's or a hand's pointer. */
+.vrp-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.vrp-numbers .btn {
+  min-width: 110px;
+  min-height: 84px;
+  font-size: 36px;
+}
+
+.vrp .link-btn {
+  font-size: 20px;
+  padding-block: 10px;
 }
 
 .vrp-enter.btn {

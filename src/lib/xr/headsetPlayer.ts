@@ -10,8 +10,8 @@
 // leaving VR or taking the headset off holds the video, and so does a headset that lies
 // perfectly still (nobody is wearing it; the video then goes back to where it was put
 // down); looking away from the picture for a while brings up
-// an arrow back to it; frame times, posture and holds are recorded. At the end a panel and
-// the voice ask the respondent to take the headset off, and VR closes. Re-entering VR after
+// an arrow back to it; frame times, posture and holds are recorded. At the end a message (in
+// view wherever they look) and the voice say what to do next, and VR closes. Re-entering VR after
 // leaving only repeats "look straight ahead", then counts down and goes on from there.
 
 import { Dome, mul4, poseY, withoutMove, type DomePicture } from './dome';
@@ -132,7 +132,9 @@ export async function vrSupported(): Promise<boolean> {
 
 const COUNTDOWN = 3;
 const RESUME_COUNTDOWN = 2;
+/** The end message shows at least this long, and until the voice has finished (but no longer than the second). */
 const OUTRO_MS = 6000;
+const OUTRO_MAX_MS = 25000;
 const TRAVEL_STEP_MS = 100;
 /** Seconds outside the picture before the arrow back appears, and how far past its edge counts as outside (°). */
 const CUE_AFTER = 5;
@@ -438,10 +440,16 @@ export class HeadsetPlayer {
       this.setPhase('done');
       return;
     }
-    this.dome.setPanel(this.texts.ended);
+    this.dome.setHud(this.texts.ended);
     this.say('end');
     this.setPhase('outro');
-    this.timer = window.setTimeout(() => this.leave(), OUTRO_MS);
+    const since = performance.now();
+    const close = () => {
+      const speaking = !!this.speaking || this.queue.length > 0;
+      if (speaking && performance.now() - since < OUTRO_MAX_MS) this.timer = window.setTimeout(close, 300);
+      else this.leave();
+    };
+    this.timer = window.setTimeout(close, OUTRO_MS);
   };
 
   private onSessionEnd = () => {
@@ -642,6 +650,7 @@ export class HeadsetPlayer {
     this.selected = false;
     for (const line of v.say) this.say(line);
     if (v.front) this.anchor = { yaw: facing(q), x: p.x, y: p.y, z: p.z };
+    if (v.step === 'done') this.rec.guide ??= g.result; // the first start's steps count (onGuide reads them)
     if (v.step !== this.guideStep) {
       this.guideStep = v.step;
       this.opts.onGuide?.(v.step);
@@ -650,7 +659,6 @@ export class HeadsetPlayer {
       this.dome.setHud(v.panel ? this.texts.guide[v.panel] : null, 'center', v.progress);
       return;
     }
-    this.rec.guide ??= g.result; // the first start's steps count
     this.guide = null;
     this.dome.setHud(null);
     if (!this.anchor) this.anchor = { yaw: facing(q), x: p.x, y: p.y, z: p.z };

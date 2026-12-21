@@ -297,6 +297,32 @@ export class Dome {
   }
 }
 
+/** Breaks a text into rows no wider than `max` in the context's font, about equally long. */
+function wrap(g: CanvasRenderingContext2D, text: string, max: number): string[] {
+  const fit = (width: number) => {
+    const rows: string[] = [];
+    let row = '';
+    for (const word of text.split(' ')) {
+      const longer = row ? `${row} ${word}` : word;
+      if (row && g.measureText(longer).width > width) {
+        rows.push(row);
+        row = word;
+      } else row = longer;
+    }
+    return row ? [...rows, row] : rows;
+  };
+  const n = fit(max).length;
+  // The narrowest width that needs no more rows leaves no lonely word on the last one.
+  let narrow = 0;
+  let wide = max;
+  while (n > 1 && wide - narrow > 8) {
+    const mid = (narrow + wide) / 2;
+    if (fit(mid).length > n) narrow = mid;
+    else wide = mid;
+  }
+  return fit(wide);
+}
+
 /**
  * A panel's picture: dark rounded box, the first line bold. Optionally a bar showing a
  * hold's progress, or an arrow at one side pointing that way.
@@ -305,11 +331,22 @@ function paintPanel(lines: string[], opts: { progress?: number | null; arrow?: '
   const arrow = opts.arrow ?? null;
   const bar = typeof opts.progress === 'number';
   const W = arrow ? 640 : 1024;
-  const H = (arrow ? 130 : 160) + 76 * (lines.length - 1) + (bar ? 56 : 0);
   const c = document.createElement('canvas');
+  const g = c.getContext('2d')!;
+  const font = (i: number) => `${i === 0 ? 600 : 400} ${i === 0 ? (arrow ? 44 : 52) : 40}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+  // Without an arrow, long lines wrap: rows of one line sit closer together than lines.
+  const rows: { text: string; line: number; y: number }[] = [];
+  if (!arrow)
+    lines.forEach((line, i) => {
+      g.font = font(i);
+      wrap(g, line, W - 100).forEach((text, k) => {
+        const last = rows[rows.length - 1];
+        rows.push({ text, line: i, y: last ? last.y + (k ? (i ? 54 : 64) : 76) : 80 });
+      });
+    });
+  const H = (arrow ? 130 + 76 * (lines.length - 1) : rows[rows.length - 1].y + 80) + (bar ? 56 : 0);
   c.width = W;
   c.height = H;
-  const g = c.getContext('2d')!;
   g.fillStyle = 'rgba(18, 22, 28, 0.88)';
   const r = 36;
   g.beginPath();
@@ -321,7 +358,6 @@ function paintPanel(lines: string[], opts: { progress?: number | null; arrow?: '
   g.fill();
   g.fillStyle = '#f4f6f8';
   g.textBaseline = 'middle';
-  const font = (i: number) => `${i === 0 ? 600 : 400} ${i === 0 ? (arrow ? 44 : 52) : 40}px system-ui, -apple-system, "Segoe UI", sans-serif`;
   if (arrow) {
     // ‹ text   or   text ›
     g.font = `700 88px system-ui, -apple-system, "Segoe UI", sans-serif`;
@@ -334,10 +370,10 @@ function paintPanel(lines: string[], opts: { progress?: number | null; arrow?: '
     });
   } else {
     g.textAlign = 'center';
-    lines.forEach((line, i) => {
-      g.font = font(i);
-      g.fillText(line, W / 2, 80 + 76 * i, W - 80);
-    });
+    for (const r of rows) {
+      g.font = font(r.line);
+      g.fillText(r.text, W / 2, r.y, W - 80);
+    }
   }
   if (bar) {
     const y = H - 52;

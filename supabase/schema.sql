@@ -516,6 +516,10 @@ grant execute on function public.save_shared_survey(text, jsonb, timestamptz) to
 -- goes (headset_report); the survey page follows along with headset_status and lets the
 -- respondent continue at the end. Respondents never touch the table, only these
 -- functions; pairings are deleted a day after they were opened.
+--
+-- A video can have a code word instead (video setting code, e.g. "test"), the same for every
+-- respondent. headset_find then tells whose run the headset belongs to; when several wait
+-- with the same word, the respondent picks the number their survey page shows.
 
 create table if not exists public.headset_sessions (
   code        text primary key check (code ~ '^[A-Z0-9]{5}$'),
@@ -534,6 +538,11 @@ create table if not exists public.headset_sessions (
   created_at  timestamptz not null default now()
 );
 
+-- Added for code words: the number the survey page shows, and when that page last asked.
+alter table public.headset_sessions add column if not exists number smallint;
+alter table public.headset_sessions add column if not exists page_seen_at timestamptz;
+create unique index if not exists headset_sessions_number on public.headset_sessions (number) where number is not null;
+
 alter table public.headset_sessions enable row level security;
 revoke all on public.headset_sessions from anon, authenticated;
 
@@ -549,6 +558,7 @@ declare
   alphabet constant text := 'ACDEFGHJKMNPQRTUVWXY34679';  -- no look-alikes (0/O, 1/I/L, 2/Z, 5/S, 8/B)
   b        bytea;
   c        text;
+  num      smallint;
   sec      uuid;
 begin
   select * into s from public.surveys where id = p_survey;
@@ -568,22 +578,31 @@ begin
     end if;
   end if;
   delete from public.headset_sessions where created_at < now() - interval '1 day';
+  -- A new preview takes over from the survey's earlier ones (they count again if their page is still open).
+  if p_preview then
+    update public.headset_sessions set page_seen_at = null where survey_id = p_survey and is_preview;
+  end if;
   loop
     b := uuid_send(gen_random_uuid());
     c := '';
     for i in 0..4 loop
       c := c || substr(alphabet, 1 + get_byte(b, i) % length(alphabet), 1);
     end loop;
+    -- Two digits, or three when those are all taken.
+    num := null;
+    select n into num from generate_series(10, 999) n
+     where not exists (select 1 from public.headset_sessions h where h.number = n)
+     order by n > 99, random() limit 1;
     begin
-      insert into public.headset_sessions (code, survey_id, is_preview)
-      values (c, p_survey, p_preview)
+      insert into public.headset_sessions (code, survey_id, is_preview, number, page_seen_at)
+      values (c, p_survey, p_preview, num, now())
       returning secret into sec;
       exit;
     exception when unique_violation then
       -- taken: draw another
     end;
   end loop;
-  return jsonb_build_object('code', c, 'secret', sec);
+  return jsonb_build_object('code', c, 'secret', sec, 'number', num);
 end;
 $$;
 
@@ -604,6 +623,7 @@ begin
   if not found then
     raise exception 'not_found';
   end if;
+  update public.headset_sessions set page_seen_at = now() where code = h.code;
   if h.question_id = p_question and h.state <> 'failed' then
     return h.seq;
   end if;
@@ -630,13 +650,25 @@ begin
 end;
 $$;
 
--- The survey page: how the current video is going.
+-- The survey page: how the current video is going. Asking shows that the page is open
+-- (headset_find looks for that).
 create or replace function public.headset_status(p_code text, p_secret uuid)
 returns jsonb
-language sql stable security definer
+language plpgsql volatile security definer
 set search_path = public
 as $$
-  select jsonb_build_object(
+declare
+  h public.headset_sessions%rowtype;
+begin
+  select * into h from public.headset_sessions
+   where code = upper(p_code) and secret = p_secret and created_at > now() - interval '1 day';
+  if not found then
+    return null;
+  end if;
+  if h.page_seen_at is null or h.page_seen_at < now() - interval '5 seconds' then
+    update public.headset_sessions set page_seen_at = now() where code = h.code;
+  end if;
+  return jsonb_build_object(
     'seq', h.seq,
     'question', h.question_id,
     'state', h.state,
@@ -644,9 +676,66 @@ as $$
     'joined', h.joined_at is not null,
     'device', h.device,
     'seen', case when h.seen_at is null then null else floor(extract(epoch from now() - h.seen_at)) end
+  );
+end;
+$$;
+
+-- The headset page: which pairing a typed code means, as {code}, or the numbers to pick
+-- one's own from, as {numbers} (null: nobody waits with this code). A pairing's own code:
+-- that one. A video's code word: among the runs waiting with it (the video is on, not ended,
+-- and the survey page was open in the last 30 minutes), the one with the number the
+-- respondent picked (p_number); the one this headset joined before (p_known), if its survey
+-- page is open right now; or the only one, unless this headset was in another run minutes
+-- ago (then it asks). findHeadsetRun in src/lib/headset.ts does the same.
+create or replace function public.headset_find(p_typed text, p_known text default null, p_number integer default null)
+returns jsonb
+language plpgsql stable security definer
+set search_path = public
+as $$
+declare
+  word text := regexp_replace(lower(coalesce(p_typed, '')), '[^a-z0-9]', '', 'g');
+  c    text;
+  nums jsonb;
+begin
+  if word = '' then
+    return null;
+  end if;
+  select h.code into c from public.headset_sessions h
+   where h.code = upper(word) and h.created_at > now() - interval '1 day';
+  if found then
+    return jsonb_build_object('code', c);
+  end if;
+  with waiting as (
+    select h.code, h.number, h.page_seen_at
+      from public.headset_sessions h
+     where regexp_replace(lower(h.video ->> 'code'), '[^a-z0-9]', '', 'g') = word
+       and h.state <> 'ended'
+       and h.page_seen_at > now() - interval '30 minutes'
+       and h.created_at > now() - interval '1 day'
   )
-  from public.headset_sessions h
-  where h.code = upper(p_code) and h.secret = p_secret and h.created_at > now() - interval '1 day';
+  select
+    case
+      when p_number is not null then
+        (select x.code from waiting x where x.number = p_number)
+      when exists (select 1 from waiting x
+                    where x.code = upper(p_known)
+                      and (x.page_seen_at > now() - interval '15 seconds' or (select count(*) from waiting) = 1)) then
+        upper(p_known)
+      when (select count(*) from waiting) = 1
+           and not exists (select 1 from public.headset_sessions k
+                            where k.code = upper(p_known) and k.page_seen_at > now() - interval '10 minutes') then
+        (select x.code from waiting x)
+    end,
+    (select jsonb_agg(x.number order by x.number) from waiting x where x.number is not null)
+    into c, nums;
+  if c is not null then
+    return jsonb_build_object('code', c);
+  end if;
+  if nums is not null then
+    return jsonb_build_object('numbers', nums);
+  end if;
+  return null;
+end;
 $$;
 
 -- The headset page: what to play now (null for a code that doesn't work).
@@ -705,11 +794,13 @@ $$;
 revoke all on function public.headset_open(uuid, boolean) from public;
 revoke all on function public.headset_assign(text, uuid, text, jsonb) from public;
 revoke all on function public.headset_status(text, uuid) from public;
+revoke all on function public.headset_find(text, text, integer) from public;
 revoke all on function public.headset_join(text, jsonb) from public;
 revoke all on function public.headset_report(text, integer, text, jsonb) from public;
 grant execute on function public.headset_open(uuid, boolean) to anon, authenticated;
 grant execute on function public.headset_assign(text, uuid, text, jsonb) to anon, authenticated;
 grant execute on function public.headset_status(text, uuid) to anon, authenticated;
+grant execute on function public.headset_find(text, text, integer) to anon, authenticated;
 grant execute on function public.headset_join(text, jsonb) to anon, authenticated;
 grant execute on function public.headset_report(text, integer, text, jsonb) to anon, authenticated;
 

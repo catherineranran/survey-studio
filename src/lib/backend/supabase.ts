@@ -7,7 +7,7 @@ import { shareToken } from '../ids';
 import { normalizeSurvey } from '../templates';
 import type { PublicSurvey, ResponseData, Survey, SurveyRecord, SurveyResponse, SurveyStatus, SurveySummary } from '../types';
 import type { CompletionCodes } from '../prolific';
-import { HEADSET_STATES, normalizeCode, type HeadsetState, type HeadsetStatus, type HeadsetTask } from '../headset';
+import { HEADSET_STATES, normalizeCode, normalizeWord, type HeadsetState, type HeadsetStatus, type HeadsetTask } from '../headset';
 import { cancelled, videoLinks } from '../videoUpload';
 import {
   BackendError,
@@ -452,8 +452,8 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
     async headsetOpen(surveyId, preview) {
       const { data, error } = await sb.rpc('headset_open', { p_survey: surveyId, p_preview: preview });
       if (error) fail(error, 'The headset code couldn’t be made.');
-      const d = data as { code: string; secret: string };
-      return { code: d.code, secret: d.secret };
+      const d = data as { code: string; secret: string; number?: number | null };
+      return { code: d.code, secret: d.secret, number: d.number ?? null };
     },
     async headsetAssign(pairing, questionId, video) {
       const { data, error } = await sb.rpc('headset_assign', { p_code: pairing.code, p_secret: pairing.secret, p_question: questionId, p_video: video ?? null });
@@ -474,6 +474,13 @@ export function createSupabaseBackend(url: string, anonKey: string): Backend {
         device: d.device ?? null,
         seen: d.seen === null || d.seen === undefined ? null : Number(d.seen),
       };
+    },
+    async headsetFind(typed, opts = {}) {
+      const { data, error } = await sb.rpc('headset_find', { p_typed: normalizeWord(typed), p_known: opts.known ?? null, p_number: opts.number ?? null });
+      if (error) fail(error);
+      const d = data as { code?: unknown; numbers?: unknown } | null;
+      if (typeof d?.code === 'string') return { code: d.code };
+      return Array.isArray(d?.numbers) ? { numbers: d.numbers.map(Number).filter(Number.isFinite) } : null;
     },
     async headsetJoin(code, device) {
       const { data, error } = await sb.rpc('headset_join', { p_code: normalizeCode(code), p_device: device });
