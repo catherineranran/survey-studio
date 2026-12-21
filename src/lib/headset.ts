@@ -8,6 +8,11 @@
 // the headset reports the end. Supabase does this with the headset_* functions in
 // schema.sql; the local backend keeps pairings in localStorage (headset page and survey in
 // the same browser, for testing).
+//
+// A video can have a code word instead ("test"), the same for everyone, typed for that
+// video. findHeadsetRun then tells whose run the headset belongs to: the one it joined
+// before, or the only one waiting with that word; when several wait, the respondent picks
+// the number their survey page shows.
 
 import { t } from './i18n';
 import type { HeadsetRecord, Lang, VideoAnswer, VideoSettings } from './types';
@@ -94,6 +99,22 @@ export interface HeadsetTask {
 export interface HeadsetPairing {
   code: string;
   secret: string;
+  /** The survey page shows it next to a code word, to tell this run from others waiting with the same word. */
+  number?: number | null;
+}
+
+/** What a typed code leads to: a pairing, or the numbers to pick one's own from. */
+export type HeadsetFound = { code: string } | { numbers: number[] };
+
+/** A run as findHeadsetRun sees it. */
+export interface HeadsetRunRow {
+  code: string;
+  number: number | null;
+  /** The code word of the video now on the pairing. */
+  word: string | null;
+  state: HeadsetState;
+  /** When the survey page last asked how the video is going (ms); null if it never has or was started afresh. */
+  pageSeenAt: number | null;
 }
 
 /** Codes avoid characters that look alike (0/O, 1/I/L, 2/Z, 5/S, 8/B). */
@@ -113,6 +134,59 @@ export function normalizeCode(text: string): string {
 
 export function isCode(text: string): boolean {
   return new RegExp(`^[${CODE_ALPHABET}]{${CODE_LENGTH}}$`).test(text);
+}
+
+export const WORD_MAX = 12;
+
+/** A code word as it's stored and compared: small letters and digits. */
+export function normalizeWord(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** A number no other run has: two digits, or three when those are all taken. */
+export function newNumber(taken: Iterable<number | null | undefined>, random: () => number = Math.random): number | null {
+  const used = new Set(taken);
+  for (const [from, to] of [
+    [10, 99],
+    [100, 999],
+  ]) {
+    const free: number[] = [];
+    for (let n = from; n <= to; n++) if (!used.has(n)) free.push(n);
+    if (free.length) return free[Math.floor(random() * free.length) % free.length];
+  }
+  return null;
+}
+
+/** The survey page asks for the status every few seconds; within this time, it's open right now. */
+const PAGE_OPEN_MS = 15_000;
+/** Its respondent counts as waiting this much longer: the computer may sleep while they get the headset. */
+const PAGE_WAITS_MS = 30 * 60_000;
+const PAGE_RECENT_MS = 10 * 60_000;
+
+/**
+ * Whose run a code typed into a headset means (headset_find in schema.sql does the same).
+ * A pairing's own code: that one. A code word, among the runs waiting with it:
+ * - the one with the `number` the respondent picked;
+ * - the run this headset joined before (`known`), if its survey page is open right now;
+ * - the only one. But not if this headset was in another run minutes ago: then someone may
+ *   have typed an old word, so it asks.
+ * Otherwise the numbers to pick from; null when nobody waits with this word.
+ */
+export function findHeadsetRun(rows: HeadsetRunRow[], typed: string, opts: { known?: string | null; number?: number | null } = {}, now = Date.now()): HeadsetFound | null {
+  const word = normalizeWord(typed);
+  if (!word) return null;
+  const own = rows.find((r) => r.code === word.toUpperCase());
+  if (own) return { code: own.code };
+  const seen = (r: HeadsetRunRow, within: number) => r.pageSeenAt !== null && now - r.pageSeenAt < within;
+  const waiting = rows.filter((r) => r.word !== null && normalizeWord(r.word) === word && r.state !== 'ended' && seen(r, PAGE_WAITS_MS));
+  const known = opts.known ? rows.find((r) => r.code === opts.known) : undefined;
+  let hit: HeadsetRunRow | undefined;
+  if (typeof opts.number === 'number') hit = waiting.find((r) => r.number === opts.number);
+  else if (known && waiting.includes(known) && (waiting.length === 1 || seen(known, PAGE_OPEN_MS))) hit = known;
+  else if (waiting.length === 1 && !(known && seen(known, PAGE_RECENT_MS))) hit = waiting[0];
+  if (hit) return { code: hit.code };
+  const numbers = waiting.map((r) => r.number).filter((n): n is number => n !== null);
+  return numbers.length ? { numbers: numbers.sort((a, b) => a - b) } : null;
 }
 
 /** The address respondents type into the headset's browser, without https://. */
@@ -144,12 +218,15 @@ const clock = (sec: number | undefined) => {
  * The survey page's checklist while a headset video is on, as an experimenter would follow
  * it: headset connected, video loaded, set up in the headset (the guided start), watched to
  * the end. Each is done, under way, waiting, or needs the respondent ('warn', 'error').
+ * `word`: the video's code word, if any. The headset may know the pairing from an earlier
+ * video, so it counts as connected once it has started on this one.
  */
-export function headsetChecklist(st: HeadsetStatus | null, value: VideoAnswer | undefined, lang: Lang, address: string): HeadsetCheck[] {
+export function headsetChecklist(st: HeadsetStatus | null, value: VideoAnswer | undefined, lang: Lang, address: string, word?: string): HeadsetCheck[] {
   const r = st?.report ?? {};
   const state = st?.state;
   const ended = !!value?.end;
-  const noXr = !ended && !!st?.joined && !!st.device && !st.device.xr && state !== 'playing';
+  const joined = !!st?.joined && !(word && state === 'waiting');
+  const noXr = !ended && joined && !!st?.device && !st.device.xr && state !== 'playing';
   const via = [st?.device?.model, st?.device?.browser].filter(Boolean).join(' · ');
   const started = ended || (value?.sec ?? 0) > 0 || state === 'playing' || state === 'paused' || state === 'ended' || !!r.started;
   const loaded = started || state === 'ready';
@@ -157,7 +234,7 @@ export function headsetChecklist(st: HeadsetStatus | null, value: VideoAnswer | 
     s === 'seat' ? t(lang, 'hsCkSeat') : s === 'look' ? t(lang, 'hsCkLook') : s === 'sound' ? t(lang, 'hsCkSound') : t(lang, 'hsCkStarting');
 
   const connect: HeadsetCheck =
-    !st?.joined && !ended
+    !joined && !ended
       ? { key: 'connect', state: 'active', text: t(lang, 'hsWaiting') }
       : noXr
         ? { key: 'connect', state: 'error', text: t(lang, 'hsNoXr', { address }) }

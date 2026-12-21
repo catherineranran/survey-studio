@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent } from 'react';
 import { Button } from '../components/ui';
 import { getBackend } from '../lib/backend';
-import { isCode, normalizeCode, type HeadsetReport, type HeadsetState, type HeadsetTask } from '../lib/headset';
+import { isCode, normalizeCode, normalizeWord, type HeadsetReport, type HeadsetState, type HeadsetTask } from '../lib/headset';
 import { t, type StringKey } from '../lib/i18n';
 import type { Lang, VideoSettings } from '../lib/types';
 import { openVideo, type VideoManifest } from '../lib/video';
@@ -20,17 +20,23 @@ import { HeadsetPlayer, vrSupported, type HeadsetPhase } from '../lib/xr/headset
 
 // The headset page (…/?vr): respondents open it in their VR headset's browser, type the
 // code the survey shows, and watch the survey's headset videos here in VR. It reports to
-// the survey (lib/headset.ts) how each video goes.
+// the survey (lib/headset.ts) how each video goes. A video with a code word ("test") asks
+// for that word; when several respondents wait with the same one, for the number their
+// survey page shows as well.
 //
 // For checking videos without a survey, a link can name the video directly:
-//   …/?vr#v=<video link, URL-encoded>&span=180&depth=1   (&near=…&far=… to try other depth scales)
+//   …/?vr#v=<video link, URL-encoded>&span=180&depth=1   (&near=…&far=… to try other depth scales,
+//   &test=1 to end like a headset test)
 // Such links record nothing, and computers without VR get a preview on the screen.
 
 const POLL_MS = 3000;
 const REPORT_MS = 2000;
 const CODE_KEY = 'survey-studio.vr.code';
-/** The sound check has worked for this code (or for check links): later videos skip it. */
-const soundKey = (code: string | null) => `survey-studio.vr.sound.${code ?? 'direct'}`;
+/** The video the code was typed for (pairing:seq), so reloading the page goes on with it. */
+const ENTERED_KEY = 'survey-studio.vr.entered';
+const DIRECT_SOUND_KEY = 'survey-studio.vr.sound.direct';
+/** The pairing this headset joined last (kept beyond this tab: a code word finds the same run again), and whether the sound check has worked in it. */
+const LAST_KEY = 'survey-studio.vr.last';
 
 function identify(xr: boolean): HeadsetIdentity {
   return identifyHeadset(navigator.userAgent, { touchPoints: navigator.maxTouchPoints ?? 0, xr });
@@ -40,23 +46,48 @@ function browserLang(): Lang {
   return typeof navigator !== 'undefined' && navigator.language?.toLowerCase().startsWith('de') ? 'de' : 'en';
 }
 
-const session = {
+const keep = (area: 'sessionStorage' | 'localStorage') => ({
   get(k: string) {
     try {
-      return window.sessionStorage.getItem(k);
+      return window[area].getItem(k);
     } catch {
       return null;
     }
   },
   set(k: string, v: string | null) {
     try {
-      if (v === null) window.sessionStorage.removeItem(k);
-      else window.sessionStorage.setItem(k, v);
+      if (v === null) window[area].removeItem(k);
+      else window[area].setItem(k, v);
     } catch {
-      /* only for reloads */
+      /* only for reloads and new tabs */
     }
   },
-};
+});
+const session = keep('sessionStorage');
+const local = keep('localStorage');
+
+/** The pairing joined last, unless that was over a day ago (pairings end then). */
+function lastPairing(): { code: string; at: number; sound?: boolean } | null {
+  try {
+    const l = JSON.parse(local.get(LAST_KEY) ?? 'null') as { code: string; at: number; sound?: boolean } | null;
+    return l && isCode(l.code) && Date.now() - l.at < 86_400_000 ? l : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The sound check has worked in this pairing (or for check links): later videos skip it. */
+function soundWorked(code: string | null): boolean {
+  if (!code) return session.get(DIRECT_SOUND_KEY) === '1';
+  const l = lastPairing();
+  return l?.code === code && !!l.sound;
+}
+
+function keepSoundWorked(code: string | null) {
+  if (!code) return session.set(DIRECT_SOUND_KEY, '1');
+  const l = lastPairing();
+  local.set(LAST_KEY, JSON.stringify({ at: Date.now(), ...(l?.code === code ? l : {}), code, sound: true }));
+}
 
 interface Direct {
   video: VideoSettings;
@@ -74,7 +105,7 @@ function directVideo(): Direct | null {
     return h.has(k) && Number.isFinite(n) && n > 0 ? n : undefined;
   };
   return {
-    video: { src, view: 'wrap', span: num('span') ?? 180, fov: 90, delivery: 'headset', depth: h.get('depth') !== '0' },
+    video: { src, view: 'wrap', span: num('span') ?? 180, fov: 90, delivery: 'headset', depth: h.get('depth') !== '0', headsetTest: h.get('test') === '1' },
     near: num('near'),
     far: num('far'),
   };
@@ -92,8 +123,10 @@ export function HeadsetPage() {
     const kept = session.get(CODE_KEY);
     return kept && isCode(kept) ? kept : null;
   });
+  const [entered, setEntered] = useState<string | null>(() => session.get(ENTERED_KEY));
   const [typed, setTyped] = useState('');
-  const [badCode, setBadCode] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [numbers, setNumbers] = useState<number[] | null>(null);
   const [joining, setJoining] = useState(false);
   const [task, setTask] = useState<HeadsetTask | null>(null);
   const [load, setLoad] = useState<Load>({ kind: 'none' });
@@ -190,25 +223,37 @@ export function HeadsetPage() {
     [],
   );
 
-  const connect = async () => {
-    const c = normalizeCode(typed);
-    if (!isCode(c)) {
-      setBadCode(true);
-      return;
-    }
+  const connect = async (number?: number) => {
+    const word = normalizeWord(typed);
     setJoining(true);
+    setProblem(null);
     try {
-      const got = await join(c);
-      if (!got) setBadCode(true);
-      else {
-        setBadCode(false);
-        session.set(CODE_KEY, c);
-        setCode(c);
-        setLang(got.lang);
-        setTask(got);
+      const backend = await getBackend();
+      const found = word ? await backend.headsetFind(word, { known: code ?? lastPairing()?.code, number }) : null;
+      if (found && 'numbers' in found) {
+        setNumbers(found.numbers);
+        return;
       }
-    } catch {
-      setOffline(true);
+      setNumbers(null);
+      const got = found && (await join(found.code));
+      // (The survey may have gone on to a video with another word in between.)
+      if (!found || !got || (got.video?.code && normalizeWord(got.video.code) !== word)) {
+        setProblem(t(lang, 'vrBadCode'));
+        return;
+      }
+      const last = lastPairing();
+      local.set(LAST_KEY, JSON.stringify({ code: found.code, at: Date.now(), sound: last?.code === found.code && !!last.sound }));
+      session.set(CODE_KEY, found.code);
+      session.set(ENTERED_KEY, `${found.code}:${got.seq}`);
+      setEntered(`${found.code}:${got.seq}`);
+      setTyped('');
+      setOffline(false);
+      setCode(found.code);
+      setLang(got.lang);
+      setTask(got);
+    } catch (e) {
+      if ((e as { code?: string }).code === 'setup') setProblem((e as Error).message);
+      else setOffline(true);
     } finally {
       setJoining(false);
     }
@@ -248,9 +293,11 @@ export function HeadsetPage() {
 
   /* --------------------------------------------------------- the video */
 
-  const video: VideoSettings | null = direct ? direct.video : (task?.video ?? null);
   const seq = direct ? 0 : (task?.seq ?? null);
   const finishedBefore = !direct && task?.state === 'ended';
+  // A video with a code word waits until that word has been typed for it.
+  const asks = !direct && !!code && !!task?.video?.code && !finishedBefore && entered !== `${code}:${task.seq}`;
+  const video: VideoSettings | null = direct ? direct.video : asks ? null : (task?.video ?? null);
 
   useEffect(() => {
     playerRef.current?.dispose();
@@ -344,7 +391,7 @@ export function HeadsetPage() {
       stepRef.current = step;
       if (step === 'done') {
         const s = playerRef.current?.log.guide?.sound;
-        if (s === 'nod' || s === 'select') session.set(soundKey(direct ? null : code), '1');
+        if (s === 'nod' || s === 'select') keepSoundWorked(direct ? null : code);
       }
       void report('ready');
     },
@@ -357,7 +404,9 @@ export function HeadsetPage() {
     if (!el || !pic || !video) return;
     try {
       // The guided start: always seated and facing the picture; the sound check until it has worked once.
-      const steps: GuideStep[] = session.get(soundKey(direct ? null : code)) === '1' ? ['seat', 'look'] : ['seat', 'look', 'sound'];
+      const steps: GuideStep[] = soundWorked(direct ? null : code) ? ['seat', 'look'] : ['seat', 'look', 'sound'];
+      // A headset test ends by sending respondents back to the computer's questions first.
+      const voice = voiceRef.current;
       if (!playerRef.current)
         playerRef.current = new HeadsetPlayer(
           el,
@@ -367,7 +416,7 @@ export function HeadsetPage() {
             startsIn: (n) => t(lang, 'vrStartsIn', { n }),
             startsHint: t(lang, 'vrStartsHint'),
             tap: t(lang, 'vrTap'),
-            ended: [t(lang, 'vrEndedTitle'), t(lang, 'vrEndedHint')],
+            ended: video.headsetTest ? [t(lang, 'vrTestEndTitle'), t(lang, 'vrTestEndHint')] : [t(lang, 'vrEndedTitle'), t(lang, 'vrEndedHint')],
             guide: {
               ready: [t(lang, 'xrReady')],
               sit: [t(lang, 'xrSitTitle'), t(lang, 'xrSitHint')],
@@ -383,7 +432,7 @@ export function HeadsetPage() {
             setLoad({ kind: 'error', message });
             void report('failed', { err: message });
           },
-          { steps, voice: voiceRef.current, onGuide },
+          { steps, voice: video.headsetTest ? { ...voice, end: voice.testEnd ?? voice.end } : voice, onGuide },
         );
       playerRef.current.enter().catch((e) => {
         setLoad({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
@@ -397,6 +446,9 @@ export function HeadsetPage() {
 
   const forget = () => {
     session.set(CODE_KEY, null);
+    session.set(ENTERED_KEY, null);
+    setEntered(null);
+    setProblem(null);
     setCode(null);
     setTask(null);
     setTyped('');
@@ -405,6 +457,7 @@ export function HeadsetPage() {
   /* --------------------------------------------------------- page */
 
   const done = phase === 'done' || phase === 'outro' || finishedBefore;
+  const wasTest = !!(direct ? direct.video : task?.video)?.headsetTest;
   const showPreview = xr === false && (!!direct || !!task?.preview) && load.kind === 'ready';
   return (
     <div className="vrp" lang={lang}>
@@ -421,7 +474,31 @@ export function HeadsetPage() {
           />
         )}
 
-        {!direct && !code && (
+        {!direct && (!code || asks) && numbers && (
+          <section className="vrp-card" aria-live="polite">
+            <p className="vrp-big">{t(lang, 'vrWhich')}</p>
+            <p>{t(lang, 'vrWhichHint')}</p>
+            <div className="vrp-numbers">
+              {numbers.map((n) => (
+                <Button key={n} variant="primary" disabled={joining} onClick={() => void connect(n)}>
+                  {n}
+                </Button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => {
+                setNumbers(null);
+                setProblem(t(lang, 'vrBadCode'));
+              }}
+            >
+              {t(lang, 'vrNotMine')}
+            </button>
+          </section>
+        )}
+
+        {!direct && (!code || asks) && !numbers && (
           <form
             className="vrp-card"
             onSubmit={(e) => {
@@ -437,33 +514,35 @@ export function HeadsetPage() {
                 id="vrp-code"
                 className="vrp-code"
                 value={typed}
-                maxLength={8}
+                maxLength={20}
                 autoComplete="off"
-                autoCapitalize="characters"
+                autoCapitalize="none"
+                autoCorrect="off"
                 spellCheck={false}
                 aria-label={t(lang, 'vrCode')}
-                aria-invalid={badCode || undefined}
+                aria-invalid={!!problem || undefined}
                 onChange={(e) => {
-                  setTyped(normalizeCode(e.target.value));
-                  setBadCode(false);
+                  setTyped(e.target.value);
+                  setProblem(null);
                 }}
               />
-              <Button variant="primary" type="submit" disabled={joining || !typed}>
+              <Button variant="primary" type="submit" disabled={joining || !normalizeWord(typed)}>
                 {t(lang, 'vrConnect')}
               </Button>
             </div>
-            {badCode && <p className="vrp-error">{t(lang, 'vrBadCode')}</p>}
+            {problem && <p className="vrp-error">{problem}</p>}
+            {offline && <p className="vrp-warn">{t(lang, 'hsOffline')}</p>}
           </form>
         )}
 
-        {(direct || code) && (
+        {(direct || (code && !asks)) && (
           <section className="vrp-card" aria-live="polite">
-            {code && !direct && <p className="vrp-small">{t(lang, 'vrConnected', { code })}</p>}
+            {code && !direct && <p className="vrp-small">{t(lang, 'vrConnected', { code: task?.video?.code || code })}</p>}
             {offline && <p className="vrp-warn">{t(lang, 'hsOffline')}</p>}
             {done ? (
               <>
-                <p className="vrp-big">{t(lang, 'vrDone')}</p>
-                <p>{t(lang, 'vrDoneHint')}</p>
+                <p className="vrp-big">{t(lang, wasTest ? 'vrTestEndTitle' : 'vrDone')}</p>
+                <p>{t(lang, wasTest ? 'vrTestEndHint' : 'vrDoneHint')}</p>
               </>
             ) : load.kind === 'none' ? (
               <p>{t(lang, 'vrWaiting')}</p>

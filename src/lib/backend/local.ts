@@ -6,7 +6,7 @@ import { uuid } from '../ids';
 import { normalizeSurvey } from '../templates';
 import type { Lang, PublicSurvey, ResponseData, Survey, SurveyRecord, SurveyResponse, SurveyStatus, SurveySummary, VideoSettings } from '../types';
 import { COMPLETION_CODE_RE, completionUrl, type CompletionCodes } from '../prolific';
-import { REPORTED_STATES, newCode, normalizeCode, type HeadsetDevice, type HeadsetReport, type HeadsetState } from '../headset';
+import { REPORTED_STATES, findHeadsetRun, newCode, newNumber, normalizeCode, type HeadsetDevice, type HeadsetReport, type HeadsetState } from '../headset';
 import { setLocalVideoReader } from '../video';
 import { videoLinks } from '../videoUpload';
 import { createLocalVideoStore, readLocalVideo } from './localVideos';
@@ -17,11 +17,15 @@ const responsesKey = (id: string) => `survey-studio.responses.v1.${id}`;
 const codesKey = (id: string) => `survey-studio.completion.v1.${id}`;
 // Headset pairings: the headset page has to be open in this same browser (another tab).
 const HEADSETS_KEY = 'survey-studio.headsets.v1';
+// When each pairing's survey page last asked for its status. Kept apart: the survey page
+// writes these while the headset page writes its reports.
+const HEADSET_PAGES_KEY = 'survey-studio.headset-pages.v1';
 const HEADSET_DAY = 86_400_000;
 
 interface LocalHeadset {
   code: string;
   secret: string;
+  number?: number | null;
   surveyId: string;
   preview: boolean;
   lang: Lang;
@@ -87,6 +91,8 @@ export function createLocalBackend(): Backend {
   const responses = (id: string): SurveyResponse[] => readJSON<SurveyResponse[]>(responsesKey(id), []);
   const headsets = (): LocalHeadset[] => readJSON<LocalHeadset[]>(HEADSETS_KEY, []);
   const saveHeadsets = (list: LocalHeadset[]) => store.set(HEADSETS_KEY, JSON.stringify(list));
+  const pagesSeen = (): Record<string, number> => readJSON<Record<string, number>>(HEADSET_PAGES_KEY, {});
+  const pageSeen = (code: string) => store.set(HEADSET_PAGES_KEY, JSON.stringify({ ...pagesSeen(), [code]: Date.now() }));
   const update = (id: string, fn: (r: SurveyRecord) => void): SurveyRecord => {
     const list = all();
     const rec = list.find((r) => r.id === id);
@@ -302,6 +308,7 @@ export function createLocalBackend(): Backend {
       const h: LocalHeadset = {
         code,
         secret: uuid(),
+        number: newNumber(list.map((x) => x.number)),
         surveyId,
         preview,
         lang: (preview ? rec.definition : rec.published!).settings.language,
@@ -316,12 +323,18 @@ export function createLocalBackend(): Backend {
         createdAt: Date.now(),
       };
       saveHeadsets([...list, h]);
-      return { code, secret: h.secret };
+      // A new preview takes over from the survey's earlier ones (which count again if their page is still open).
+      const earlier = new Set(preview ? list.filter((x) => x.preview && x.surveyId === surveyId).map((x) => x.code) : []);
+      const live = Object.entries(pagesSeen()).filter(([c]) => list.some((x) => x.code === c) && !earlier.has(c));
+      store.set(HEADSET_PAGES_KEY, JSON.stringify(Object.fromEntries(live)));
+      pageSeen(code);
+      return { code, secret: h.secret, number: h.number };
     },
     async headsetAssign(pairing, questionId, video) {
       const list = headsets();
       const h = list.find((x) => x.code === pairing.code && x.secret === pairing.secret && Date.now() - x.createdAt < HEADSET_DAY);
       if (!h) throw new BackendError('This headset code has expired.', 'not_found');
+      pageSeen(h.code);
       if (h.question === questionId && h.state !== 'failed') return h.seq;
       let v: VideoSettings | null = null;
       if (h.preview) v = video ?? null;
@@ -338,6 +351,7 @@ export function createLocalBackend(): Backend {
     async headsetStatus(pairing) {
       const h = headsets().find((x) => x.code === pairing.code && x.secret === pairing.secret && Date.now() - x.createdAt < HEADSET_DAY);
       if (!h) return null;
+      pageSeen(h.code);
       return {
         seq: h.seq,
         question: h.question,
@@ -347,6 +361,13 @@ export function createLocalBackend(): Backend {
         device: h.device,
         seen: h.seenAt === null ? null : Math.max(0, Math.round((Date.now() - h.seenAt) / 1000)),
       };
+    },
+    async headsetFind(typed, opts) {
+      const pages = pagesSeen();
+      const rows = headsets()
+        .filter((h) => Date.now() - h.createdAt < HEADSET_DAY)
+        .map((h) => ({ code: h.code, number: h.number ?? null, word: h.video?.code ?? null, state: h.state, pageSeenAt: pages[h.code] ?? null }));
+      return findHeadsetRun(rows, typed, opts);
     },
     async headsetJoin(code, device) {
       const list = headsets();

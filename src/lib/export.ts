@@ -102,7 +102,7 @@ export function questionColumns(q: Question, mode: ValueMode): Column[] {
           { code: 0, label: 'No' },
         ];
         cols.push(
-          { name: `${v}_vr_code`, label: `${title} (headset code)`, type: 'Text', notes: 'The code the respondent typed into the headset', get: (r) => vr(r)?.code || null },
+          { name: `${v}_vr_code`, label: `${title} (headset code)`, type: 'Text', notes: 'The code the survey page showed for the headset: the video’s code word, or the respondent’s own random code', get: (r) => vr(r)?.code || null },
           { name: `${v}_vr_device`, label: `${title} (headset browser)`, type: 'Text', notes: 'User agent of the browser that played the video, e.g. … OculusBrowser … Quest 3', get: (r) => vr(r)?.ua ?? null },
           { name: `${v}_vr_capable`, label: `${title} (browser could show VR)`, type, values: yn, get: (r) => yesNo(vr(r)?.xr) },
           { name: `${v}_vr_depth`, label: `${title} (played in 3D from depth)`, type, values: yn, get: (r) => yesNo(vr(r)?.depth) },

@@ -199,6 +199,7 @@ function VideoPlaceholder({ q }: { q: Question }) {
       <Icon name="play" size={26} />
       <span className="vp-placeholder-title">{!v?.src?.trim() ? 'No video yet' : !link ? 'This video link doesn’t work' : v.delivery === 'headset' ? `On the respondent’s VR headset: ${v.span}° picture${v.depth ? ', 3D from its depth layer' : ', mono'}` : v.view === 'wrap' ? `Magic window: ${v.span}° picture, ${v.fov}° visible${v.reach && v.reach < v.span ? `, look around within ${v.reach}°` : ''}` : 'Video'}</span>
       {link && v?.delivery !== 'headset' && v?.fillWindow && <span className="vp-placeholder-note">Fills the window while it plays</span>}
+      {link && v?.delivery === 'headset' && <span className="vp-placeholder-note">{`Code in the headset: ${v.code ? `“${v.code}”` : 'random'}${v.headsetTest ? ' · headset test' : ''}`}</span>}
       {name && <span className="vp-placeholder-src">{name}</span>}
     </div>
   );

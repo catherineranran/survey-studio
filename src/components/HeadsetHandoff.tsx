@@ -6,8 +6,9 @@ import type { Lang, VideoAnswer, VideoSettings } from '../lib/types';
 import { Button } from './ui';
 
 // A video question watched on the respondent's own VR headset (delivery: 'headset'). The
-// page shows the headset page's address and the respondent's code, follows what the
-// headset reports and records it as the question's answer. See lib/headset.ts.
+// page shows the headset page's address and the code (the video's code word, or the
+// respondent's own random code), follows what the headset reports and records it as the
+// question's answer. See lib/headset.ts.
 
 /** The respondent's run, from Respond: pairings belong to one run of one survey. */
 export interface HeadsetRun {
@@ -29,7 +30,7 @@ function readPairing(run: HeadsetRun): HeadsetPairing | null {
   try {
     const raw = window.localStorage.getItem(pairingKey(run.surveyId));
     const p = raw ? (JSON.parse(raw) as HeadsetPairing & { run: string; preview: boolean; at: number }) : null;
-    if (p && p.run === run.run && p.preview === run.preview && Date.now() - p.at < 20 * 3600_000) return { code: p.code, secret: p.secret };
+    if (p && p.run === run.run && p.preview === run.preview && Date.now() - p.at < 20 * 3600_000) return { code: p.code, secret: p.secret, number: p.number ?? null };
   } catch {
     /* none */
   }
@@ -44,7 +45,8 @@ function keepPairing(run: HeadsetRun, p: HeadsetPairing) {
   }
 }
 
-// One pairing per run, shared by all headset videos of the survey (the code is typed once).
+// One pairing per run, shared by all headset videos of the survey (its random code is typed
+// once; code words are typed for each video that has one).
 const opening = new Map<string, Promise<HeadsetPairing>>();
 function pairingFor(run: HeadsetRun): Promise<HeadsetPairing> {
   const kept = readPairing(run);
@@ -88,6 +90,11 @@ export function HeadsetHandoff({ questionId, settings, lang, value, onChange, la
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const address = headsetAddress(readConfig().headsetAddress);
+  const word = settings.code || undefined;
+  const wordRef = useRef(word);
+  wordRef.current = word;
+  // A code word shows once the headset can find this run by it.
+  const shown = word ? (seq !== null || value?.end || value?.err ? word : null) : (pairing?.code ?? null);
 
   // The pairing, and this video on it.
   useEffect(() => {
@@ -148,7 +155,7 @@ export function HeadsetHandoff({ questionId, settings, lang, value, onChange, la
           setOffline(false);
           if (st && st.seq === seq) {
             setStatus(st);
-            const next = headsetAnswer(pairing.code, st, valueRef.current);
+            const next = headsetAnswer(wordRef.current ?? pairing.code, st, valueRef.current);
             if (next && JSON.stringify(next) !== JSON.stringify(valueRef.current)) onChangeRef.current(next);
           }
           done = !!st && st.state === 'ended' && st.seq === seq; // nothing more to follow
@@ -196,11 +203,11 @@ export function HeadsetHandoff({ questionId, settings, lang, value, onChange, la
   const skip = () => {
     const state = status?.state ?? 'waiting';
     const base = valueRef.current ?? { sec: 0, end: false };
-    onChange({ ...base, err: `Continued without the headset video (headset: ${status?.joined ? state : 'not connected'})`, vr: { ...base.vr, code: pairing?.code ?? '' } });
+    onChange({ ...base, err: `Continued without the headset video (headset: ${status?.joined ? state : 'not connected'})`, vr: { ...base.vr, code: word ?? pairing?.code ?? '' } });
   };
 
   const r = status?.report ?? {};
-  const checks = headsetChecklist(status, value, lang, address);
+  const checks = headsetChecklist(status, value, lang, address, word);
   const battery = r.check?.battery;
   const lowBattery = typeof battery === 'number' && battery < 0.15 && r.check?.charging === false && !value?.end;
   const pct = status?.state === 'playing' && r.dur ? Math.min(100, ((r.t ?? 0) / r.dur) * 100) : value?.end ? 100 : 0;
@@ -211,13 +218,19 @@ export function HeadsetHandoff({ questionId, settings, lang, value, onChange, la
       <ol className="hs-steps">
         <li>{t(lang, 'hsStep1')}</li>
         <li>
-          {t(lang, 'hsStep2')} <strong className="hs-address">{address}</strong>
+          {t(lang, 'hsStep2')}
+          <strong className="hs-big">{address}</strong>
         </li>
         <li>
-          {t(lang, 'hsStep3')}{' '}
-          <strong className="hs-code" aria-label={pairing ? pairing.code.split('').join(' ') : undefined}>
-            {pairing ? pairing.code : '·····'}
+          {t(lang, 'hsStep3')}
+          <strong className={`hs-big hs-code ${word ? '' : 'is-random'}`} aria-label={shown && !word ? shown.split('').join(' ') : undefined}>
+            {shown ?? '·····'}
           </strong>
+          {word && !!pairing?.number && !value?.end && (
+            <span className="hs-number">
+              {t(lang, 'hsNumber')} <strong>{pairing.number}</strong>
+            </span>
+          )}
         </li>
       </ol>
       {value?.err || problem ? (

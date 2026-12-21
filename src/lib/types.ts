@@ -144,11 +144,24 @@ export interface VideoSettings {
    * flat picture at infinity (mono VR180).
    */
   depth?: boolean;
+  /**
+   * headset: the code respondents type into the headset for this video, as a simple word
+   * ("test"). It's the same for everyone; if several respondents wait with the same word at
+   * once, the headset asks for the number their survey page shows. Unset: a random code of
+   * the respondent's own.
+   */
+  code?: string;
+  /**
+   * headset: this video only tests the headset. At its end the headset sends respondents
+   * back to the computer to answer some questions first, and says that the survey will guide
+   * them to the immersive scenario later. Unset: it asks them to continue on the computer.
+   */
+  headsetTest?: boolean;
 }
 
 /** What the headset reported, for videos watched on a VR headset (`delivery: 'headset'`). */
 export interface HeadsetRecord {
-  /** The pairing code the respondent typed into the headset. */
+  /** The code the survey page showed to type into the headset: the video's code word, or the pairing's own code. */
   code: string;
   /** The headset browser's user agent, e.g. "… OculusBrowser/41.0 … Quest 3 …". */
   ua?: string;

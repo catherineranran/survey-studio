@@ -1,4 +1,4 @@
-import type { HeadsetDevice, HeadsetPairing, HeadsetReport, HeadsetState, HeadsetStatus, HeadsetTask } from '../headset';
+import type { HeadsetDevice, HeadsetFound, HeadsetPairing, HeadsetReport, HeadsetState, HeadsetStatus, HeadsetTask } from '../headset';
 import type { CompletionCodes } from '../prolific';
 import type {
   PublicSurvey,
@@ -163,8 +163,14 @@ export interface Backend {
    * counts for previews only.
    */
   headsetAssign(pairing: HeadsetPairing, questionId: string, video?: VideoSettings): Promise<number>;
-  /** Null for a pairing that has expired (a day after it was opened). */
+  /** Null for a pairing that has expired (a day after it was opened). Asking also tells the headset page that the survey page is open. */
   headsetStatus(pairing: HeadsetPairing): Promise<HeadsetStatus | null>;
+  /**
+   * The headset page: the pairing a typed code means (lib/headset.ts findHeadsetRun).
+   * `known`: the pairing this headset joined last; `number`: the respondent's pick. Null
+   * when no survey page waits with this code.
+   */
+  headsetFind(typed: string, opts?: { known?: string | null; number?: number | null }): Promise<HeadsetFound | null>;
   /** The headset page: what to play now. Null for a code that doesn't (or no longer) work. */
   headsetJoin(code: string, device: HeadsetDevice): Promise<HeadsetTask | null>;
   /** The headset page: how the video `seq` is going. False if the survey has moved on to another video. */
